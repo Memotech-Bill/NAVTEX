@@ -19,7 +19,7 @@ The components of the receiver are:
   a crystal to give a BFO output frequency of (13 / 82) * 3.2768 MHz = 519.493 KHz.
 
 * RF mixer combining the NAVTEX signal with the BFO output to give an audio
-  signal at a frequency 1493 &plusmn; 75 Hz.
+  signal at a frequency of 1493 &plusmn; 85 Hz.
 
 * A multi-stage audio band-pass filter. Design taken from Elector magazine.
 
