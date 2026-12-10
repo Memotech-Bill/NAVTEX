@@ -1,0 +1,56 @@
+;
+; BDOS addresses:
+;
+WBOOT:	EQU	#0000		; Warm boot entry point.
+BDOS:	EQU	#0005		; Operating system entry point.
+DFCB:	EQU	#005C		; Default FCB.
+DDMA:	EQU	#0080		; Default DMA address.
+CCBUF:	EQU	#0080		; Console command buffer.
+;
+; BDOS function codes.
+;
+FRESET:	EQU	#00		; System reset.
+FINPUT:	EQU	#01		; Console input.
+FTYPE:	EQU	#02		; Console output.
+FCARD:	EQU	#03		; Card reader input.
+FPUNCH:	EQU	#04		; Punch output.
+FPRINT:	EQU	#05		; Printer output.
+FCONIO:	EQU	#06		; Direct console I/O.
+FGETIO:	EQU	#07		; Get I/O byte.
+FSETIO:	EQU	#08		; Set I/O byte.
+FTSTR:	EQU	#09		; Type string.
+FISTR:	EQU	#0A		; Input string.
+FCSTAT:	EQU	#0B		; Get console status.
+FOPEN:	EQU	#0F		; Open file.
+FCLOSE:	EQU	#10		; Close file.
+FFFST:	EQU	#11		; Find first directory entry.
+FFNXT:	EQU	#12		; Find next directory entry.
+FDEL:	EQU	#13		; Delete file.
+FREAD:	EQU	#14		; Read sequential record.
+FWRITE:	EQU	#15		; Write sequential record.
+FMAKE:	EQU	#16		; Make file.
+FREN:	EQU	#17		; Rename file.
+FDMA:	EQU	#1A		; Set DMA address.
+FRRAND:	EQU	#21		; Read random record.
+FWRAND:	EQU	#22		; Write random record.
+FSIZE:	EQU	#23		; Get file size.
+FSRAND:	EQU	#24		; Set random record.
+;
+; Selected ASCII codes:
+;
+NUL:	EQU	#00		; Null.
+CXY:	EQU	#03		; Cursor x,y.
+EOL:	EQU	#05		; Erase to end of line.
+BELL:	EQU	#07		; Bell.
+BS:	EQU	#08		; Back space.
+TAB:	EQU	#09		; Tab.
+LF:	EQU	#0A		; Line Feed.
+UP:	EQU	#0B		; Cursor Up.
+FF:	EQU	#0C		; Form Feed.
+CR:	EQU	#0D		; Carriage Return.
+FWD:	EQU	#19		; Cursor foreward.
+EOF:	EQU	#1A		; End of File <CTRL+Z>.
+ESC:	EQU	#1B		; Escape.
+CSON:	EQU	#1E		; Cursor On.
+CSOFF:	EQU	#1F		; Cursor Off.
+DEL:	EQU	#7F		; Delete.

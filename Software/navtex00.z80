@@ -1,0 +1,497 @@
+;	NAVTEX00.Z80 -	NAVTEX Decoding Computer
+;	========================================
+;
+;	Part 0 -	Base operating system.
+;
+; Coding history:
+;
+;	WJB	31/12/93	First draft.
+;	WJB	15/ 1/94	Converted from development code NAVCOMP1.
+;	WJB	11/ 9/94	Added display utility routines.
+;	WJB	17/ 9/94	Completed system initialisation.
+;	WJB	18/ 9/94	Preserve registers in system routines.
+;	WJB	15/10/94	Test for buffer overrun.
+;	WJB	16/10/94	Added panic recovery.
+;	WJB	25/ 6/97	Define bit numbers for status port
+;				as well as mask values.
+;				Also bug fix on setting urgency flag.
+;	WJB	28/ 6/97	Changed RAM start address from #8000
+;				to #4000.
+;
+;-----------------------------------------------------------------------------
+;
+NTASK:	EQU	4		; Number of tasks.
+BUFLEN:	EQU	64		; Size of interupt buffer.
+;
+; I/O Port Addresses:
+;
+PDAT:	EQU	#00		; Printer data port.
+STAT:	EQU	#00		; Status input port.
+CTRL:	EQU	#01		; Control port.
+DDAT:	EQU	#02		; Display data port.
+DCMD:	EQU	#03		; Display command port.
+;
+; Bit numbers:
+;
+BSTB:	EQU	7		; Printer strobe.
+BPON:	EQU	6		; Printer on relay.
+BTIM:	EQU	5		; Timer interupt mask.
+;
+BKY4:	EQU	7		; Key 4.
+BKY3:	EQU	6		; Key 3.
+BKY2:	EQU	5		; Key 2.
+BKY1:	EQU	4		; Key 1.
+BBSY:	EQU	3		; Printer busy.
+BDAT:	EQU	2		; NAVTEX data.
+BRDS:	EQU	1		; Radio status.
+BLCK:	EQU	0		; NAVTEX signal lock.
+;
+BRDY:	EQU	7		; Display ready flag.
+;
+; Bit masks:
+;
+MSTB:	EQU	#80		; Printer strobe.
+MPON:	EQU	#40		; Printer on relay.
+MTIM:	EQU	#20		; Timer interupt mask.
+MRDC:	EQU	#1F		; Radio control bits.
+;
+MKY4:	EQU	#80		; Key 4.
+MKY3:	EQU	#40		; Key 3.
+MKY2:	EQU	#20		; Key 2.
+MKY1:	EQU	#10		; Key 1.
+MKYS:	EQU	#F0		; All keys.
+MBSY:	EQU	#08		; Printer busy.
+MDAT:	EQU	#04		; NAVTEX data.
+MRDS:	EQU	#02		; Radio status.
+MLCK:	EQU	#01		; NAVTEX signal lock.
+;
+MRDY:	EQU	#80		; Display ready flag.
+;
+; RST definitions:
+;
+WAIT:	EQU	RST08		; Called from wait loops.
+CCTL:	EQU	RST10		; Change selected bytes of control port.
+DISP:	EQU	RST18		; Display byte in A.
+PRNT:	EQU	RST20		; Print byte in A.
+;
+; ASCII Character codes.
+;
+STX:	EQU	#02		; Start of text.
+ETX:	EQU	#03		; End of text.
+LF:	EQU	#0A		; Line feed.
+CR:	EQU	#0D		; Carriage return.
+CAN:	EQU	#18		; Cancel.
+EOF:	EQU	#1A		; End of file.
+ESC:	EQU	#1B		; Escape code.
+;
+;------------------------------------------------------------------------------
+;
+; RAM Data Space:
+;
+	ORG	#4000		; Start of RAM memory.
+;
+TASKNO:	BYTE	1		; Current task number.
+URGE:	BYTE	1		; Interrupt occured flag.
+STACK0:	WORD	48		; First task stack.
+STACK1:	WORD	48		; Second task stack.
+STACK2:	WORD	48		; Third task stack.
+STACK3:	WORD	48		; Fourth task stack.
+STACK4:
+TASKTB:	WORD	NTASK		; Task stack table.
+SPTMP:	WORD	1		; Temp copy of SP.
+;
+BUFIN:	WORD	1		; Pointer to buffer insertion point.
+BUFOT:	WORD	1		; Pointer to buffer extraction point.
+BUFBOT:	BYTE	BUFLEN		; Status register storage buffer.
+BUFTOP:
+;
+BCTRL:	BYTE	1		; Memory copy of control register.
+;
+PNCTNO:	BYTE	1		; Task number in which panic occured.
+PNCADR:	WORD	1		; Address at which panic occured.
+;
+RAM1:
+;
+;------------------------------------------------------------------------------
+;
+; Operating system entry points:
+;
+	LOAD	#0000
+	ORG	#0000
+RST00:	XOR	A		; Zero control register.
+	OUT	(CTRL),A
+	JP	START
+;
+	LOAD	#0008
+	ORG	#0008
+RST08:	JP	RWAIT		; Wait.
+;
+	LOAD	#0010
+	ORG	#0010
+RST10:	JP	RCCTL		; Change contents of control register.
+;
+	LOAD	#0018
+	ORG	#0018
+RST18:	JP	RDISP		; Write a byte to the display.
+;
+	LOAD	#0020
+	ORG	#0020
+RST20:	JP	RPRNT		; Write a byte to the printer.
+;
+	LOAD	#0028
+	ORG	#0028
+RST28:	RET
+;
+	LOAD	#0030
+	ORG	#0030
+RST30:	RET
+;
+	LOAD	#0038
+	ORG	#0038
+RST38:	RET
+;
+;------------------------------------------------------------------------------
+;
+; Non-Maskable interupt routine. Called 800 times per second.
+; Reads status port, and stores result in circular buffer.
+; Sets interupt occured flag.
+;
+	LOAD	#0066
+	ORG	#0066
+NMI:	PUSH	AF		; Save registers.
+	PUSH	HL
+	PUSH	DE
+	IN	A,(STAT)	; Read status.
+	LD	HL,(BUFIN)
+	LD	(HL),A		; Store status byte.
+	INC	HL		; Increment pointer.
+	LD	(BUFIN),HL
+	LD	DE,BUFTOP	; Test for wrap around.
+	AND	A
+	SBC	HL,DE
+	JR	C,NMI1
+	LD	HL,BUFBOT
+	LD	(BUFIN),HL
+NMI1:	LD	DE,(BUFOT)	; Test for overrun.
+	AND	A
+	SBC	HL,DE
+	JR	Z,NMI2
+	LD	A,1		; Set interrupt occured flag.
+	LD	(URGE),A
+	LD	A,(BCTRL)	; Enable next interupt.
+	AND	~MTIM
+	OUT	(CTRL),A
+	OR	MTIM
+	OUT	(CTRL),A
+	POP	DE		; Restore registers.
+	POP	HL
+	POP	AF
+	RETN	
+;
+; Panic processing - Buffer overrun - Reset all tasks.
+;
+NMI2:	LD	A,(TASKNO)	; Save task number.
+	LD	(PNCTNO),A
+	POP	HL		; Get address in task.
+	POP	HL
+	POP	HL
+	POP	HL
+	LD	(PNCADR),HL	; And save it.
+	LD	A,(BCTRL)	; Turn off interrupts.
+	AND	~MTIM
+	LD	(BCTRL),A
+	OUT	(CTRL),A
+	XOR	A		; Clear interrupt occured flag.
+	LD	(URGE),A
+	LD	IX,TSKPNC	; Initialise panic recovery tasks.
+	JP	PANIC0
+;
+;------------------------------------------------------------------------------
+;
+; Perform a task switch.
+;
+RWAIT:	LD	A,(TASKNO)	; Save stack pointer in task table.
+	ADD	A,A
+	LD	D,0
+	LD	E,A
+	LD	HL,TASKTB
+	ADD	HL,DE
+	LD	(SPTMP),SP
+	LD	DE,(SPTMP)
+	LD	(HL),E
+	INC	HL
+	LD	(HL),D
+	INC	HL
+	LD	A,(URGE)	; Select next task.
+	AND	A
+	JR	NZ,HURRY
+	LD	A,(TASKNO)
+	INC	A
+	CP	NTASK
+	JR	C,NOHUR
+HURRY:	XOR	A
+	LD	HL,TASKTB
+NOHUR:	LD	(TASKNO),A	; Switch to new task.
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	EX	DE,HL
+	LD	SP,HL
+	RET
+;
+; Change the bits of the control register masked by H to the value in L.
+;
+RCCTL:	PUSH	AF		; Save registers.
+	PUSH	BC
+	LD	A,H		; Mask bits in L.
+	AND	L
+	LD	C,A		; Save result.
+	LD	A,H		; Create complement mask.
+	CPL
+	LD	B,A		; And save it.
+	LD	A,(BCTRL)	; Get current value of control register.
+	AND	B		; Replace selected bits.
+	OR	C
+	LD	(BCTRL),A	; Save new value.
+	OUT	(CTRL),A	; And write it.
+	POP	BC		; Restore registers.
+	POP	AF
+	RET
+;
+; Wait for display ready:
+;
+WDISP:	RST	WAIT		; Pause.
+	IN	A,(DCMD)	; Read display status.
+	AND	MRDY		; Test ready bit.
+	JR	NZ,WDISP	; Wait for display ready.
+	RET
+;
+; Write data byte in A to the display.
+;
+RDISP:	PUSH	HL		; Preserve registers.
+	PUSH	BC
+	PUSH	DE
+	PUSH	IX
+	PUSH	IY
+	PUSH	AF
+	CALL	WDISP		; Wait for display ready.
+	POP	AF		; Restore character to display.
+	OUT	(DDAT),A	; Write data.
+	POP	IY		; Restore other registers.
+	POP	IX
+	POP	DE
+	POP	BC
+	POP	HL
+	RET
+;
+; Write a command byte to the display.
+;
+DSCMD:	PUSH	HL		; Preserve registers.
+	PUSH	BC
+	PUSH	DE
+	PUSH	IX
+	PUSH	IY
+	PUSH	AF
+	CALL	WDISP		; Wait for display ready.
+	POP	AF		; Restore command code.
+	OUT	(DCMD),A	; Write data.
+	POP	IY		; Restore other registers.
+	POP	IX
+	POP	DE
+	POP	BC
+	POP	HL
+	RET
+;
+; Write a command string to the display. The command string immediately
+; follows the subroutine call, and is terminated by a null byte.
+;
+DSCFG:	EX	(SP),HL		; Get return address and save HL.
+	PUSH	AF		; Save other registers.
+	PUSH	BC
+	PUSH	DE
+	PUSH	IX
+	PUSH	IY
+DSCFG1:	LD	A,(HL)		; Get next byte.
+	AND	A		; Test for zero.
+	JR	Z,DSCFG2
+	PUSH	HL		; Wait for display ready.
+	CALL	WDISP
+	POP	HL
+	LD	A,(HL)		; Write command.
+	INC	HL
+	OUT	(DCMD),A
+	JR	DSCFG1
+DSCFG2:	POP	IY		; Restore registers.
+	POP	IX
+	POP	DE
+	POP	BC
+	POP	AF
+	EX	(SP),HL		; Rertore HL and new return address.
+	RET
+;
+; Write a text string to the display. The text string immediately follows
+; the subroutine call, and is terminated by a character with msb set.
+;
+DSTXT:	EX	(SP),HL		; Get return address and save HL.
+	CALL	DSSTR		; Display the string.
+	EX	(SP),HL		; Rertore HL and new return address.
+	RET
+;
+; Display the string pointed to by HL. The string is terminated by a
+; character with msb set. Returns with HL pointing one byte beyond
+; the end of the string.
+;
+DSSTR:	PUSH	AF		; Save other registers.
+	PUSH	BC
+	PUSH	DE
+	PUSH	IX
+	PUSH	IY
+DSSTR1:	PUSH	HL		; Wait for display ready.
+	CALL	WDISP
+	POP	HL
+	LD	A,(HL)		; Get next byte.
+	AND	#7F		; Clear high bit.
+	OUT	(DDAT),A	; Write text.
+	LD	A,(HL)		; Restore byte.
+	INC	HL
+	AND	#80		; Test for high bit set.
+	JR	Z,DSSTR1
+	POP	IY		; Restore registers.
+	POP	IX
+	POP	DE
+	POP	BC
+	POP	AF
+	RET
+;
+; Initialise display:
+;
+DSINI:	CALL	DSCFG		; Output configuration commands.
+	DEFB	#3C, #01, #0C, #06, #00
+	RET
+;
+; Clear display and home cursor.
+;
+DSCLR:	PUSH	AF		; Save register.
+	LD	A,1		; Clear command.
+	CALL	DSCMD
+	POP	AF		; Restore register.
+	RET
+;
+; Home cursor.
+;
+DSHOME:	PUSH	AF		; Save register.
+	LD	A,2		; Home command.
+	CALL	DSCMD
+	POP	AF		; Restore register.
+	RET
+;
+; Position cursor at start of second line.
+;
+DSLIN2:	PUSH	AF		; Save register.
+	LD	A,#C0		; Set character address to 64.
+	CALL	DSCMD
+	POP	AF		; Restore register.
+	RET
+;
+; Cet cursor to position given by A register.
+;
+DSPOSN:	PUSH	AF		; Save register.
+	OR	#80		; Cursor position command.
+	CALL	DSCMD
+	POP	AF		; Restore register.
+	RET
+;
+; Display value of A in HEX.
+;
+DSHEX:	PUSH	AF		; Save value.
+	RRCA			; Get high nibble.
+	RRCA
+	RRCA
+	RRCA
+	CALL	DSH1		; Display it.
+	POP	AF		; Restore low nibble.
+DSH1:	PUSH	AF		; Save register.
+	AND	#0F		; Mask off nibble.
+	ADD	A,"0"		; Convert to ASCII.
+	CP	"9"+1		; Test for numeric.
+	JR	C,DSH2
+	ADD	A,"A"-"9"-1	; Convert to letter.
+DSH2:	RST	DISP		; Display character.
+	POP	AF		; Restore value.
+	RET
+;
+; Display contents of HL in hex.
+;
+DSHXW:	PUSH	AF		; Save register.
+	LD	A,H		; Display high byte.
+	CALL	DSHEX
+	LD	A,L		; Display low byte.
+	CALL	DSHEX
+	POP	AF		; Restore register.
+	RET
+;
+; Print byte in A.
+;
+RPRNT:	PUSH	HL		; Save registers.
+	PUSH	BC
+	PUSH	DE
+	PUSH	IX
+	PUSH	IY
+	PUSH	AF		; Save character to print.
+RPRNT1:	RST	WAIT		; Pause.
+	IN	A,(STAT)	; Test printer busy bit.
+	AND	MBSY
+	JR	NZ,RPRNT1
+	POP	AF		; Restore the character.
+	OUT	(PDAT),A	; Write printer data.
+	LD	HL,#101*MSTB	; Toggle printer strobe.
+	RST	CCTL
+	LD	L,0
+	RST	CCTL
+	POP	IY		; Restore registers.
+	POP	IX
+	POP	DE
+	POP	BC
+	POP	HL
+	RET
+;
+;------------------------------------------------------------------------------
+;
+; Initialisation:
+;
+START:	LD	(BCTRL),A	; Save initial value of control register.
+	LD	(URGE),A	; Reset interrupt outstanding flag.
+	LD	HL,BUFBOT	; Set initial values of interrupt bffer pointers.
+	LD	(BUFIN),HL
+	LD	(BUFOT),HL
+	LD	IX,TSKINI	; Initialise task tables.
+PANIC0:	LD	IY,TASKTB
+	LD	B,NTASK
+STA1:	LD	L,(IX+0)	; Top of stack for task.
+	INC	IX
+	LD	H,(IX+0)
+	INC	IX
+	LD	E,(IX+0)	; Start address for task.
+	INC	IX
+	LD	D,(IX+0)
+	INC	IX
+	DEC	HL		; Build initial stack.
+	LD	(HL),D
+	DEC	HL
+	LD	(HL),E
+	LD	(IY+0),L	; Store initial SP in task table.
+	INC	IY
+	LD	(IY+0),H
+	INC	IY
+	DJNZ	STA1		; Repeat for each task.
+	JP	HURRY		; Switch to first task.
+;
+; Task initialisation table.
+;
+TSKINI:	DEFW	STACK1, TASK1, STACK2, TASK2, STACK3, TASK3, STACK4, TASK4
+TSKPNC:	DEFW	STACK1, PANIC1, STACK2, PANIC2, STACK3, PANIC3, STACK4, PANIC4
+;
+;------------------------------------------------------------------------------
+;
+ROM1:
+	CHAIN	NAVTEX01.Z80	; Chain to next part of code.

@@ -1,0 +1,301 @@
+;	NAVTEX04.Z80 -	NAVTEX Decoding Computer
+;	========================================
+;
+;	Part 4 -	Printer output.
+;
+; Coding history:
+;
+;	WJB	10/ 9/94	First draft.
+;	WJB	17/ 9/94	Added print list and task initialisation.
+;	WJB	 2/10/94	Bug fixes.
+;	WJB	 9/10/94	Revision of processing leading spaces.
+;	WJB	22/10/94	Added panic recovery. Also checking of
+;				queued messages.
+;	WJB	30/10/94	Expand message ID.
+;	WJB	27/11/94	Apply power to printer for 2 sec before
+;				printing.
+;
+;-----------------------------------------------------------------------------
+;
+PQSIZE:	EQU	32		; Maximum number of entries in print queue.
+PWDTH:	EQU	36		; Width of printer output.
+;
+; RAM Data Space:
+;
+	ORG	RAM4
+;
+PWAIT:	WORD	1		; Printer wait count.
+PQIN:	WORD	1		; Insert pointer for print queue.
+PQOU:	WORD	1		; Extract pointer for print queue.
+PQBUF:	BYTE	PQSIZE		; Queue of messages to print.
+PQEND:
+;
+PWDBUF:	BYTE	PWDTH		; Buffer for assembling word for printer.
+;
+SYSEND:
+;
+;-----------------------------------------------------------------------------
+;
+	LOAD	ROM4
+	ORG	ROM4
+;
+; Initialise print queue.
+;
+PANIC4:	CALL	PRTOFF		; In panic turn printer off.
+TASK4:	LD	HL,PQBUF	; Initialise print queue buffers.
+	LD	(PQIN),HL
+	LD	(PQOU),HL
+;
+; Print messages from queue.
+;
+PRQ01:	RST	WAIT		; Wait for print job.
+	LD	HL,(PQIN)	; Test for pointers different.
+	LD	DE,(PQOU)
+	AND	A
+	SBC	HL,DE
+	JR	Z,PRQ01
+	LD	A,(DE)		; Check valid queue entry.
+	LD	H,A		; Pointer to top of message.
+	LD	L,PGFLAG
+	BIT	FPRNT,(HL)	; Check print flag.
+	JR	NZ,PRQX2
+	INC	DE		; Update queue pointer.
+	LD	HL,PQEND-1	; Test for pointer wrap around.
+	AND	A
+	SBC	HL,DE
+	JR	NC,PRQX1
+	LD	DE,PQBUF
+PRQX1:	LD	(PQOU),DE
+	JR	PRQ01
+PRQX2:	CALL	PRTON		; Turn on printer.
+	LD	DE,(PQOU)
+PRQ02:	LD	A,(DE)		; Extract message number from queue.
+	INC	DE		; Update queue pointer.
+	LD	HL,PQEND-1	; Test for pointer wrap around.
+	AND	A
+	SBC	HL,DE
+	JR	NC,PRQ03
+	LD	DE,PQBUF
+PRQ03:	LD	(PQOU),DE
+	CALL	PRTMSA		; Print message.
+	LD	HL,(PQIN)	; Test for more messages on queue.
+	LD	DE,(PQOU)
+	AND	A
+	SBC	HL,DE
+	JR	NZ,PRQ02
+	LD	B,5		; Feed paper.
+PRQ04:	CALL	PRNLIN
+	DJNZ	PRQ04
+	CALL	PRTOFF		; Turn off printer.
+	JR	PRQ01
+;
+; Add a message to the print queue.
+;
+PRTMSG:	PUSH	HL		; Save registers.
+	PUSH	DE
+	LD	DE,(PQIN)	; Insert pointer for print queue.
+	LD	(DE),A		; Add message to queue.
+	INC	DE		; Increment message pointer.
+	LD	HL,PQEND-1	; Test for wrap around.
+	AND	A
+	SBC	HL,DE
+	JR	NC,PRTM01
+	LD	DE,PQBUF
+PRTM01:	LD	(PQIN),DE
+	LD	H,A		; Set print flag at top of message.
+	LD	L,PGFLAG
+	SET	FPRNT,(HL)
+	POP	DE		; Restore registers.
+	POP	HL
+	RET
+;
+; Turn on printer. Wait until no signal is being received.
+;
+PRTON:	RST	WAIT		; Wait for no signal.
+	LD	A,(DECDE)	; Get sync value.
+	AND	#F0		; Test for signal received.
+	JR	NZ,PRTON
+	LD	HL,#101*MPON	; Turn on power to printer.
+	RST	CCTL
+	LD	HL,2*TKSEC	; Wait for 2 secs.
+	LD	(PWAIT),HL
+PON01:	RST	WAIT
+	LD	HL,(PWAIT)
+	LD	A,H
+	OR	L
+	JR	NZ,PON01
+	LD	A,ESC		; Select 36 character width.
+	RST	PRNT
+	LD	A,"C"
+	RST	PRNT
+	RET
+;
+; Turn off printer.
+;
+PRTOFF:	LD	HL,#100*MPON	; Turn off power to printer.
+	RST	CCTL
+	RET
+;
+; Print text of message
+; --------------------
+;
+PRTMSA:	LD	H,A		; Pointer to start of message text.
+	LD	L,PGFLAG	; Check print flag.
+	BIT	FPRNT,(HL)
+	RET	Z
+	RES	FPRNT,(HL)	; And reset it.
+	LD	L,PGDATA-1	; Start of text (minus 1).
+	XOR	A
+	LD	D,A		; Zero error and space character count.
+	LD	E,A		; Zero leading space count.
+	CALL	GETCH		; Print transmitter ID.
+	LD	B,A
+	RST	PRNT
+	CALL	GETCH		; Message type.
+	LD	C,A
+	RST	PRNT
+	CALL	GETCH		; Serial number.
+	RST	PRNT
+	CALL	GETCH
+	RST	PRNT
+	PUSH	HL
+	PUSH	DE
+	PUSH	BC
+	LD	A,B		; Find transmitter name.
+	LD	HL,TXNM
+	CALL	FINDID
+	JR	NZ,PRNT1C
+	LD	A," "		; Print spaces.
+	LD	B,4
+PRNT1A:	RST	PRNT
+	DJNZ	PRNT1A
+PRNT1B:	LD	A,(HL)		; Print transmitter name.
+	AND	#7F
+	RST	PRNT
+	BIT	7,(HL)		; Test for end of name.
+	INC	HL
+	JR	Z,PRNT1B
+PRNT1C:	CALL	PRNLIN		; Print line.
+	POP	BC
+	LD	A,C		; Find message type.
+	LD	HL,MSGT
+	CALL	FINDID
+	JR	NZ,PRNT2C
+	LD	A," "		; Print spaces.
+	LD	B,8
+PRNT2A:	RST	PRNT
+	DJNZ	PRNT2A
+PRNT2B:	LD	A,(HL)		; Print message type.
+	AND	#7F
+	RST	PRNT
+	BIT	7,(HL)		; Test for end of description.
+	INC	HL
+	JR	Z,PRNT2B
+	CALL	PRNLIN		; Print line.
+PRNT2C:	POP	DE
+	POP	HL
+	XOR	A
+	LD	C,A		; Zero line length.
+	LD	B,A		; And word length.
+	LD	IX,PWDBUF	; Pointer to word buffer.
+PRNT03:	CALL	GETCH		; Get next character.
+	CP	" "		; Test for printable character.
+	JR	Z,PRNT04
+	JR	C,PRNT05
+	CALL	PRNCHR		; Save character.
+	JR	PRNT03
+PRNT04:	CALL	PRNWRD		; Print the word.
+	INC	E		; Increment leading space count.
+	JR	PRNT03
+PRNT05:	CP	CR		; Test for carriage return.
+	JR	NZ,PRNT06
+	CALL	PRNWRD		; Print word.
+	CALL	PRNLIN		; Print line.
+	LD	E,0		; Reset leading space count.
+	JR	PRNT03
+PRNT06:	CP	ETX		; Test for end of message.
+	JR	NZ,PRNT03
+	CALL	PRNWRD		; Print word.
+	CALL	PRNLIN		; Print line.
+	RET
+;
+; Add a character to word buffer.
+;
+PRNCHR:	PUSH	AF		; Save character.
+	LD	A,B		; Check word fits on line.
+	CP	PWDTH
+	JR	C,PRNC01
+	LD	A,(PWDBUF+PWDTH-1)	; Save previous character of word.
+	PUSH	AF
+	LD	A,"-"		; Replace by hyphen.
+	LD	(PWDBUF+PWDTH-1),A
+	CALL	PRNWRD		; Output the word.
+	LD	B,1		; Update word length.
+	POP	AF		; Restore previous character.
+	LD	IX,PWDBUF
+	LD	(IX+0),A
+	INC	IX
+PRNC01:	POP	AF		; Restore current character.
+	LD	(IX+0),A	; Add to word buffer.
+	INC	IX
+	INC	B		; Count word length.
+	RET
+;
+; Print the current word.
+;
+PRNWRD:	LD	A,B		; Test for empty word buffer.
+	AND	A
+	RET	Z
+	LD	A,C		; Test for word fitting on line.
+	ADD	A,B		; Add length of new word.
+	ADD	A,E		; And leading spaces.
+	CP	PWDTH+1
+	JR	NC,PRNW01	; Jump if no room.
+	LD	A," "		; Space between words.
+	INC	E
+PRNW00:	DEC	E		; Count number of leading spaces.
+	JR	Z,PRNW02
+	RST	PRNT
+	INC	C		; Increment line length.
+	JR	PRNW00
+PRNW01:	CALL	PRNLIN		; Print line.
+PRNW02:	LD	IX,PWDBUF	; Pointer to start of word buffer.
+PRNW03:	LD	A,(IX+0)	; Copy word to line.
+	INC	IX
+	RST	PRNT
+	INC	C
+	DJNZ	PRNW03
+	LD	IX,PWDBUF	; Reset word buffer.
+	LD	E,B		; Reset leading space count.
+	RET
+;
+; Print a line of text.
+;
+PRNLIN:	LD	A,CR		; Print CR.
+	RST	PRNT
+	LD	C,0		; Reset line length.
+	LD	A,(DECDE)	; Check no signal is being received.
+	AND	#F0
+	CP	#30		; Test for phasing signals received.
+	RET	C
+	PUSH	HL		; Save registers.
+	PUSH	BC
+	PUSH	DE
+	PUSH	IX
+PRNL01:	LD	HL,TKSEC/5	; Wait for printer to finish line.
+	LD	(PWAIT),HL
+PRNL02:	RST	WAIT
+	IN	A,(STAT)	; Test printer busy bit.
+	AND	MBSY
+	JR	NZ,PRNL01
+	LD	HL,(PWAIT)	; Test for 1/5 sec expired.
+	LD	A,H
+	OR	L
+	JR	NZ,PRNL02
+	CALL	PRTOFF		; Turn printer off.
+	CALL	PRTON		; Turn it back on when signal gone away.
+	POP	IX
+	POP	DE
+	POP	BC
+	POP	HL
+	RET

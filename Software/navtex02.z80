@@ -1,0 +1,508 @@
+;	NAVTEX02.Z80 -	NAVTEX Decoding Computer
+;	========================================
+;
+;	Part 2 -	Message storage.
+;
+; Coding history:
+;
+;	WJB	20/ 2/94	First draft.
+;	WJB	17/ 9/94	Added task initialisation.
+;	WJB	 1/10/94	Bug fixes.
+;	WJB	 1/10/94	Don't add a new message to the message list
+;				until it has all been received. Also, run
+;				length encode sequences of spaces.
+;	WJB	22/10/94	Improve trapping of memory allocation errors.
+;				Also add panic recovery.
+;	WJB	21/ 6/97	Select all transmitters and message types
+;				by default.
+;
+;------------------------------------------------------------------------------
+;
+; Page structure:
+;
+;		Byte		Contents
+PGNEXT:	EQU	0	; Next message (or next free page).
+PGPREV:	EQU	1	; Previous message.
+PGCONT:	EQU	2	; Next page of message.
+PGFLAG:	EQU	3	; Flags byte.
+PGDATA:	EQU	4	; Start of page data.
+;
+; Flag bits:
+;
+FUSED:	EQU	0	; Page in use flag.
+FPRNT:	EQU	1	; Print message flag.
+;
+MSGBUF:	EQU	(SYSEND+255)&(#FF00)	; Store messages after system variables.
+MPMIN:	EQU	MSGBUF/256	; First page of message buffer.
+;
+BTXID:	EQU	0		; Bit flag for transmitter ID.
+BMSGT:	EQU	1		; Bit flag for message type.
+BMSGP:	EQU	2		; Bit flag for message print select.
+;
+MTXID:	EQU	#01		; Bit mask for transmitter ID.
+MMSGT:	EQU	#02		; Bit mask for message type.
+MMSGP:	EQU	#04		; Bit mask for message print select.
+;
+; RAM Data Space:
+;
+	ORG	RAM2
+;
+NEWMSG:	BYTE	1		; Page containing newly received message.
+FSTMSG:	BYTE	1		; Page containing first message.
+LSTMSG:	BYTE	1		; Page containing last message.
+FREEPG:	BYTE	1		; Start of free pages list.
+;
+IDBUF:	BYTE	4		; Buffer for message ID code.
+MSGSEL:	BYTE	26		; Message selection bits.
+;
+NSPACE:	BYTE	1		; Count of spaces received.
+;
+RAM3:
+;
+;------------------------------------------------------------------------------
+;
+	LOAD	ROM2
+	ORG	ROM2
+;
+; Get next received character.
+;
+NEXTCH:	RST	WAIT		; Wait.
+	LD	HL,(CHBIN)	; Test for character in buffer.
+	LD	DE,(CHBOT)
+	AND	A
+	SBC	HL,DE
+	JR	Z, NEXTCH
+	EX	DE,HL		; Get character.
+	LD	A,(HL)
+	INC	HL		; Increment pointer.
+	LD	(CHBOT),HL
+	LD	DE,CHBTOP	; Test for wrap around.
+	AND	A
+	SBC	HL,DE
+	RET	C
+	LD	HL,CHBBOT
+	LD	(CHBOT),HL
+	RET
+;
+;-----------------------------------------------------------------------------
+;
+; Memory Management Routines
+; --------------------------
+;
+;
+; Delete the message starting at page A.
+;
+DELMSG:	PUSH	AF		; Save registers.
+	PUSH	HL
+	PUSH	BC
+	PUSH	DE
+	LD	H,A		; Address the page.
+	LD	L,PGNEXT
+	LD	B,(HL)		; Next page pointer.
+	LD	L,PGPREV
+	LD	C,(HL)		; Previous page pointer.
+	EX	DE,HL
+	LD	HL,LSTMSG	; Unlink from next message.
+	LD	A,B
+	CP	MPMIN
+	JR	C,DELM01
+	LD	H,B		; Next message.
+	LD	L,PGPREV
+DELM01:	LD	(HL),C
+	LD	HL,FSTMSG	; And from previous message.
+	LD	A,C
+	CP	MPMIN
+	JR	C,DELM02
+	LD	H,C		; Previous message.
+	LD	L,PGNEXT
+DELM02:	LD	(HL),B
+	EX	DE,HL		; Message to delete in HL.
+	LD	A,(FREEPG)	; Top of free list in C.
+	LD	C,A
+DELM03:	LD	L,PGNEXT	; Set next page pointer.
+	LD	(HL),C		; Add to free list.
+	LD	C,H		; New top of free list.
+	LD	L,PGPREV	; Clear previous message pointer.
+	LD	(HL),0
+	LD	L,PGCONT	; Get any continuation pages.
+	LD	A,(HL)
+	LD	(HL),0		; And clear pointer.
+	CP	MPMIN		; Test for continuation pages.
+	JR	C,DELM04
+	LD	H,A		; Free continuation pages.
+	JR	DELM03
+DELM04:	LD	A,C		; Save new top of free list.
+	LD	(FREEPG),A
+	POP	DE		; Restore registers.
+	POP	BC
+	POP	HL
+	POP	AF
+	RET
+;
+; Get next available page of memory, deleting the oldest message if there
+; is no free memory. Returns with HL pointing to start of page.
+;
+GETPG:	PUSH	AF		; Save registers.
+	LD	A,(FREEPG)	; Get top of free list.
+	CP	MPMIN		; Test for page available.
+	JR	NC,GETPG3
+	LD	A,(FSTMSG)	; Get earliest message.
+	CP	MPMIN		; Test for message available.
+	JR	NC,GETPG1
+	CALL	MSGINI		; Memory panic - Re-initialise page space.
+	JR	GETPG2
+GETPG1:	CALL	DELMSG		; Delete earliest message.
+GETPG2:	LD	A,(FREEPG)	; Get revised top of free list.
+GETPG3:	LD	H,A		; Remove from free list.
+	LD	L,PGNEXT
+	LD	A,(HL)
+	LD	(FREEPG),A
+	XOR	A		; Clear next pointer.
+	LD	(HL),A
+	INC	HL		; Clear previous pointer.
+	LD	(HL),A
+	INC	HL		; Clear continuation pointer.
+	LD	(HL),A
+	INC	HL		; Clear flags byte.
+	LD	(HL),A
+	POP	AF
+	RET
+;
+; Reset all page used flags.
+;
+RSTFL:	LD	H,MPMIN		; First message page.
+	LD	L,PGFLAG	; Flag byte in page.
+RSTF1:	RES	FUSED,(HL)	; Reset page used flag.
+	INC	H		; Next page.
+	JR	NZ,RSTF1	; Repeat for each page.
+	RET
+;
+; Set page used bits in all pages of a message. If cross linking is found,
+; return with carry flag set.
+;
+SETFL:	LD	H,A		; Page to mark.
+	LD	L,PGFLAG	; Test for cross linking.
+	BIT	FUSED,(HL)
+	SCF
+	RET	NZ
+	SET	FUSED,(HL)	; Set the page used bit.
+	LD	L,PGCONT	; Test for continuation page.
+	LD	A,(HL)
+	CP	MPMIN
+	JR	NC,SETFL
+	AND	A		; Clear carry flag.
+	RET
+;
+; Set the linkage pointers of a message. On entry:
+;	A = Start of message to link.
+;	D = Message to link to.
+;	E = Pointer to link (PGPREV or PGNEXT).
+;
+LINK:	LD	H,A		; Page to link.
+	LD	L,E		; Link pointer.
+	LD	(HL),D		; Set pointer.
+	LD	L,PGCONT	; Test for continuation pages.
+	LD	A,(HL)
+	CP	MPMIN
+	JR	NC,LINK
+	RET
+;
+; Collect all unused pages into free list.
+;
+CLFRE:	XOR	A		; Reset free page pointer.
+	LD	H,MPMIN		; Start of message pages.
+CLFR1:	LD	L,PGFLAG	; Test for page free.
+	BIT	FUSED,(HL)
+	JR	NZ,CLFR2
+	LD	L,PGNEXT	; Link to free list.
+	LD	(HL),A
+	LD	A,H
+CLFR2:	INC	H		; Repeat for each page.
+	JR	NZ,CLFR1
+	LD	(FREEPG),A
+	RET
+;
+; Check and rebuild message links and collect free pages.
+;
+MSGINI:	LD	B,2		; Make two passes through message pages.
+MSGI1:	PUSH	BC
+	CALL	RSTFL		; Reset all page used flags.
+	LD	A,(LSTMSG)	; Top of message list.
+	LD	C,A
+	XOR	A		; Clear message list pointers.
+	LD	(FSTMSG),A
+	LD	(LSTMSG),A
+MSGI2:	LD	A,C		; Test for messages remaining.
+	CP	MPMIN
+	JR	C,MSGI5
+	LD	B,A		; Save start of message.
+	LD	H,A		; Get pointer to previous message.
+	LD	L,PGPREV
+	LD	C,(HL)
+	CALL	SETFL		; Mark all pages of message used.
+	JR	C,MSGI4		; Jump if cross linked.
+	LD	A,(FSTMSG)	; Link to bottom of message list.
+	LD	D,A
+	LD	E,PGNEXT
+	LD	A,B
+	CALL	LINK
+	LD	A,(FSTMSG)	; And link bottom of message list to it.
+	CP	MPMIN
+	JR	C,MSGI3
+	LD	D,B
+	LD	E,PGPREV
+	CALL	LINK
+	LD	A,B		; Update bottom of list pointer.
+	LD	(FSTMSG),A
+	JR	MSGI2
+MSGI3:	LD	A,B		; Link to top of message list.
+	LD	(LSTMSG),A
+	LD	(FSTMSG),A
+	JR	MSGI2
+MSGI4:	POP	BC
+	DJNZ	MSGI1
+	CALL	RSTFL		; Link all pages into free list.
+	CALL	CLFRE
+	RET
+MSGI5:	POP	BC		; Clean up stack.
+	CALL	CLFRE		; Build free list.
+	RET
+;
+; Store a character, allocating new pages as required.
+;
+;	A = Character to be stored.
+;	HL = Pointer to last character.
+;
+STOCH:	INC	L		; Increment character pointer.
+	CALL	Z,STOC01	; Allocate new page if required.
+	LD	(HL),A		; Store character.
+	RET
+STOC01:	PUSH	AF		; Save registers.
+	PUSH	DE
+	EX	DE,HL
+	CALL	GETPG		; Get new page.
+	LD	E,PGNEXT	; Copy message pointers.
+	LD	A,(DE)
+	LD	L,E
+	LD	(HL),A
+	LD	E,PGPREV
+	LD	A,(DE)
+	LD	L,E
+	LD	(HL),A
+	LD	A,H		; Set continuation pointers.
+	LD	E,PGCONT
+	LD	(DE),A
+	LD	L,E
+	LD	(HL),0
+	LD	L,PGDATA	; Set pointer to start of data area.
+	POP	DE		; Restore registers.
+	POP	AF
+	RET
+;
+; Initial values for Task 2 system variables.
+;
+SYSIN2:	DEFB	0, 0, 0, 0	; Page pointers.
+	DEFB	0, 0, 0, 0	; Message ID buffer.
+	DEFB	MMSGT+MTXID	; Message and transmitter selection codes - A.
+	DEFB	MMSGT+MTXID	; B.
+	DEFB	MMSGT+MTXID	; C.
+	DEFB	MMSGT+MTXID	; D.
+	DEFB	MMSGT+MTXID	; E.
+	DEFB	MMSGT+MTXID	; F.
+	DEFB	MMSGT+MTXID	; G.
+	DEFB	MMSGT+MTXID	; H.
+	DEFB	MMSGT+MTXID	; I.
+	DEFB	MMSGT+MTXID	; J.
+	DEFB	MMSGT+MTXID	; K.
+	DEFB	MMSGT+MTXID	; L.
+	DEFB	MMSGT+MTXID	; M.
+	DEFB	MMSGT+MTXID	; N.
+	DEFB	MMSGT+MTXID	; O.
+	DEFB	MMSGT+MTXID	; P.
+	DEFB	MMSGT+MTXID	; Q.
+	DEFB	MMSGT+MTXID	; R.
+	DEFB	MMSGT+MTXID	; S.
+	DEFB	MMSGT+MTXID	; T.
+	DEFB	MMSGT+MTXID	; U.
+	DEFB	MMSGT+MTXID	; V.
+	DEFB	MMSGT+MTXID	; W.
+	DEFB	MMSGT+MTXID	; X.
+	DEFB	MMSGT+MTXID	; Y.
+	DEFB	MMSGT+MTXID	; Z.
+SYSEN2:
+;
+; Initialise Task 2.
+;
+TASK2:	LD	HL,SYSIN2	; Initialise variables.
+	LD	BC,SYSEN2-SYSIN2
+	LD	DE,RAM2
+	LDIR
+PANIC2:	CALL	MSGINI		; Initialise message page space.
+;
+; Receive and selectivly store messages.
+;
+MSG01:	CALL	NEXTCH		; Get next character
+	CP	STX		; Test for start of message.
+	JR	NZ,MSG01
+	LD	HL,IDBUF	; Read message ID.
+	LD	B,4
+MSG02:	PUSH	HL		; Get next character.
+	PUSH	BC
+	CALL	NEXTCH
+	POP	BC
+	POP	HL
+	CP	" "		; Skip spaces.
+	JR	Z,MSG02
+	CP	CAN		; Ignore messages containing errors in ID.
+	JR	Z,MSG01
+	CP	#80
+	JR	NC,MSG01
+	LD	(HL),A		; Save ID character.
+	INC	HL
+	DJNZ	MSG02
+	CP	"0"		; Test for "00" sequence number.
+	JR	NZ,MSGX1
+	DEC	HL
+	DEC	HL
+	LD	A,(HL)
+	CP	"0"
+	JR	Z,MSG03
+MSGX1:	LD	DE,IDBUF	; Check transmitter ID.
+	LD	HL,MSGSEL
+	LD	A,(DE)		; Get transmitter ID.
+	SUB	"A"		; Check A-Z.
+	JR	C,MSG01
+	CP	27
+	JR	NC,MSG01
+	LD	C,A
+	ADD	HL,BC		; Note B is zero after DJNZ loop.
+	BIT	BTXID,(HL)	; Test the transmitter flag.
+	JR	Z,MSG01
+	INC	DE		; Check message type.
+	LD	HL,MSGSEL
+	LD	A,(DE)		; Get message type.
+	SUB	"A"		; Check A-Z.
+	JR	C,MSG01
+	CP	27
+	JR	NC,MSG01
+	LD	C,A
+	ADD	HL,BC		; Note B is zero after DJNZ loop.
+	BIT	BMSGT,(HL)	; Test the message type flag.
+	JR	Z,MSG01
+	INC	DE		; Check sequence number.
+	LD	A,(DE)
+	CP	"0"
+	JR	C,MSG01
+	CP	"9"+1
+	JR	NC,MSG01
+	INC	DE		; And second digit.
+	LD	A,(DE)
+	CP	"0"
+	JR	C,MSG01
+	CP	"9"+1
+	JR	NC,MSG01
+MSG03:	LD	A,(FSTMSG)	; Get first recorded message.
+	CP	MPMIN		; Test for no messages recorded.
+	JR	C,MSG07
+MSG04:	LD	H,A		; Pointer to recorded message ID.
+	LD	L,PGDATA
+	LD	DE,IDBUF	; Pointer to current message ID.
+	LD	B,4		; Number of bytes to compare.
+MSG05:	LD	A,(DE)		; Compare ID strings.
+	CP	(HL)
+	JR	NZ,MSG06	; Jump if don't match,
+	INC	DE
+	INC	HL
+	DJNZ	MSG05
+	JP	MSG01		; Message has already been recorded.
+MSG06:	LD	L,PGNEXT	; Try next message.
+	LD	A,(HL)
+	CP	MPMIN		; Test for more messages.
+	JR	NC,MSG04
+MSG07:	CALL	GETPG		; Allocate storage for message.
+	LD	A,(LSTMSG)	; Add to top of message list.
+	LD	L,PGPREV	; Set back pointer on new page.
+	LD	(HL),A
+	CP	MPMIN		; Test for no previous messages.
+	JR	NC,MSGX2
+	LD	A,H		; Set first message pointer.
+	LD	(FSTMSG),A
+	JR	MSGX3
+MSGX2:	LD	D,A		; Set next pointer of previous message.
+	LD	E,PGNEXT
+	LD	A,H
+	LD	(DE),A
+MSGX3:	LD	(NEWMSG),A	; Save start of new message.
+	LD	L,PGDATA-1	; Record message ID. STOCH increments HL first.
+	LD	DE,IDBUF
+	LD	B,4
+MSG08:	LD	A,(DE)		; Copy message ID into memory.
+	INC	DE
+	CALL	STOCH
+	DJNZ	MSG08
+MSG09:	PUSH	HL		; Get next message character.
+	PUSH	BC
+	CALL	NEXTCH
+	POP	BC
+	POP	HL
+	CP	" "		; Test for control, space, or printable.
+	JR	C,MSG13
+	JR	Z,MSG11
+	LD	C,A		; Save character.
+	LD	A,B		; Test for preceeding spaces.
+	AND	A
+	JR	Z,MSG10
+	OR	#60		; Save space count.
+	CALL	STOCH
+	LD	B,0		; Reset space count.
+MSG10:	LD	A,C		; Save character.
+	CALL	STOCH
+	JR	MSG09
+MSG11:	LD	A,B		; Get space count.
+	CP	#1F		; Test for maximum count.
+	JR	C,MSG12
+	OR	#60		; Save space count.
+	CALL	STOCH
+	LD	B,0		; And reset it.
+MSG12:	INC	B		; Increment space count.
+	JR	MSG09
+MSG13:	CP	CR		; Test for end of line.
+	JR	NZ,MSG14
+	CALL	STOCH		; Save it.
+	LD	B,0		; Reset spaces count.
+	JR	MSG09
+MSG14:	CP	CAN		; Test for fatal message error.
+	JR	NZ,MSG15
+	LD	A,(NEWMSG)	; Delete partial message.
+	CALL	DELMSG
+	JP	MSG01
+MSG15:	CP	ETX		; Test for end of message.
+	JR	NZ,MSG09
+	CALL	STOCH		; Save end of message flag.
+	LD	A,(NEWMSG)	; Add message to top of list.
+	LD	(LSTMSG),A
+	LD	DE,IDBUF+1	; Get message type code.
+	LD	A,(DE)
+	SUB	"A"
+	LD	B,0
+	LD	C,A
+	LD	HL,MSGSEL	; Test message print flag.
+	ADD	HL,BC
+	BIT	BMSGP,(HL)
+	JR	NZ,MSG16
+	INC	DE		; Test for 00 serial number.
+	LD	A,(DE)
+	CP	"0"
+	JR	NZ,MSG17
+	INC	DE
+	LD	A,(DE)
+	CP	"0"
+	JR	NZ,MSG17
+MSG16:	LD	A,(NEWMSG)
+	CALL	PRTMSG
+MSG17:	JP	MSG01
+;
+;-----------------------------------------------------------------------------
+;
+ROM3:
+	CHAIN	NAVTEX03.Z80

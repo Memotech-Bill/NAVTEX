@@ -1,0 +1,903 @@
+;	NAVTEX03.Z80 -	NAVTEX Decoding Computer
+;	========================================
+;
+;	Part 3 -	Menu System
+;
+; Coding history:
+;
+;	WJB	 9/ 7/94	First draft.
+;	WJB	11/ 9/97	Further development.
+;	WJB	17/ 9/94	Initialisation and main menu.
+;	WJB	 1/10/94	Bug fixes on listing code.
+;	WJB	 9/10/94	Bug fix on scrolling message cursor update.
+;	WJB	22/10/94	Added panic recovery and display.
+;	WJB	30/10/94	Display transmitter name and message type
+;				when listing messages.
+;	WJB	21/ 6/97	Add additional transmitter codes A and M,
+;				and message type V. Also allow selection of
+;				unknown as well as known transmitters and
+;				message types.
+;	WJB	25/ 6/97	Bug fix on display of unknown transmitters
+;				and message types.
+;	WJB	28/ 6/97	Added Cherbourg as station ident Kilo.
+;
+;-----------------------------------------------------------------------------
+;
+SWDTH:	EQU	20		; Width of display screen.
+;
+; Display modes. Msb flags display of cursor.
+;
+DMMNU:	EQU	0		; Main menu displayed.
+DMCLK:	EQU	1+#80		; Clock initialisation.
+DMTXR:	EQU	2+#80		; Transmitter selection.
+DMMST:	EQU	3+#80		; Message selection.
+DMLST:	EQU	4		; Message listing.
+DMRXM:	EQU	5		; Received message display.
+DMPNC:	EQU	6		; Panic message display.
+;
+; RAM Data Space:
+;
+	ORG	RAM3
+;
+DMODE:	BYTE	1		; Current display mode.
+;
+CLKB:	BYTE	10		; Buffer for editing time and date.
+;
+CURMSG:	BYTE	1		; Start of current message.
+LSTBUF:	BYTE	2*SWDTH		; Buffer for scrolling screen listing.
+WDBUF:	BYTE	SWDTH		; Buffer for assembling words.
+;
+CPOS:	BYTE	1		; Cursor position for scrolling message display.
+;
+RAM4:
+;
+;-----------------------------------------------------------------------------
+;
+	LOAD	ROM3
+	ORG	ROM3
+;
+; Transmitter names:
+;
+TXNM:	DEFC	"A- Corsen (France)"
+	DEFC	"B- Bodo"
+	DEFC	"C"
+	DEFC	"D"
+	DEFC	"E"
+	DEFC	"F- Brest le Conquet"
+	DEFC	"G- Cullercoats"
+	DEFC	"H- Harnosand"
+	DEFC	"I"
+	DEFC	"J- Stockholm"
+	DEFC	"K- Cherbourg"
+	DEFC	"L- Rogoland"
+	DEFC	"M- Oostende (UK)"
+	DEFC	"N"
+	DEFC	"O- Portpatrick"
+	DEFC	"P- Netherlands CG"
+	DEFC	"Q"
+	DEFC	"R- Reykjavik"
+	DEFC	"S- Niton"
+	DEFC	"T- Oostende"
+	DEFC	"U- Talin"
+	DEFC	"V- Vardo"
+	DEFC	"W"
+	DEFC	"X"
+	DEFC	"Y"
+	DEFC	"Z"
+;
+; Message types:
+;
+MSGT:	DEFC	"A- Nav Warnings"
+	DEFC	"B- Met Warnings"
+	DEFC	"C- Ice Reports"
+	DEFC	"D- Search & Rescue"
+	DEFC	"E- Met Forecast"
+	DEFC	"F- Pilot Messages"
+	DEFC	"G- Decca Messages"
+	DEFC	"H- Loran Messages"
+	DEFC	"I- Omega Messages"
+	DEFC	"J- Satnav Messages"
+	DEFC	"K- Other Nav Aids"
+	DEFC	"L- Nav Warnings 2"
+	DEFC	"M"
+	DEFC	"N"
+	DEFC	"O"
+	DEFC	"P"
+	DEFC	"Q"
+	DEFC	"R"
+	DEFC	"S"
+	DEFC	"T"
+	DEFC	"U"
+	DEFC	"V- Nav Warnings 3"
+	DEFC	"W"
+	DEFC	"X"
+	DEFC	"Y"
+	DEFC	"Z- No Messages"
+;
+; Display panic status.
+;
+PANIC3:	LD	A,DMPNC		; Set display mode.
+	LD	(DMODE),A
+	CALL	DSINI		; Reset display.
+	CALL	DSTXT		; Display status.
+	DEFC	"System panic."
+	CALL	DSLIN2
+	CALL	DSTXT
+	DEFC	"Task "
+	LD	A,(PNCTNO)
+	ADD	A,"1"
+	RST	DISP
+	LD	A,64+10
+	CALL	DSPOSN
+	CALL	DSTXT
+	DEFC	"PC = "
+	LD	HL,(PNCADR)
+	CALL	DSHXW
+PNC3A:	CALL	GETKEY		; Wait for key 1 press.
+	CP	MKY1
+	JR	NZ,PNC3A
+	JR	MENU
+;
+; Main menu display.
+;
+TASK3:	LD	A,DMMNU		; Set display mode.
+	LD	(DMODE),A
+	CALL	DSINI		; Initialise display.
+;
+MENU:	LD	A,DMMNU		; Set display mode.
+	CALL	SETDM
+	CALL	DSCLR		; Clear display.
+	CALL	DSTXT		; Frame of date and time.
+	DEFC	"   /  /      :  :"
+	CALL	DSLIN2		; And button menu.
+	CALL	DSTXT
+	DEFC	" CLK  TXR  MSG  LST"
+	LD	A,#3F		; Set all clock changed bits.
+	LD	(CHTIM),A
+;
+; Menu wait loop.
+;
+MNU01:	RST	WAIT		; Wait for event.
+	LD	A,(KEYPRS)	; Test for key pressed.
+	AND	A
+	JR	Z,MNU02
+	CALL	GETKEY		; Get key press.
+	CP	MKY1		; And decode it.
+	JP	Z,CLKS
+	CP	MKY2
+	JP	Z,MUTX
+	CP	MKY3
+	JP	Z,MUMT
+	CP	MKY4
+	JP	Z,LIST
+MNU02:	LD	A,(DMODE)	; Test for received message display.
+	CP	DMRXM
+	JR	Z,MNU03
+	LD	A,(CHTIM)	; Test for time changed.
+	AND	A
+	CALL	NZ,CLKUPD	; Update time display.
+	JR	MNU01
+MNU03:	LD	A,(DECDE)	; Test current sync level.
+	AND	#F0
+	CP	#30		; Reset to menu display if not character sync.
+	JR	C,TASK3
+	JR	MNU01
+;
+; Set required display mode.
+;
+SETDM:	PUSH	AF		; Save required display mode.
+	LD	A,(DMODE)	; Test for received message display.
+	CP	DMRXM
+	CALL	Z,DSINI		; Reset display mode.
+	CALL	DSCLR		; Clear display.
+	POP	AF		; Record new display mode.
+	LD	(DMODE),A
+	CP	#80		; Test for cursor display.
+	LD	A,#0C		; No cursor.
+	JR	C,SETD01
+	LD	A,#0E		; Display cursor.
+SETD01:	CALL	DSCMD		; Configure cursor.
+	RET
+;
+; Display a character from a received message.
+;
+DSPMSG:	PUSH	BC		; Save character.
+	LD	C,A
+	LD	A,(DMODE)	; Test display mode.
+	CP	DMRXM		; Already in message display mode ?
+	JR	Z,DSPM02
+	CP	DMMNU		; In main menu mode ?
+	JR	Z,DSPM01
+	LD	A,C		; Restore character.
+	POP	BC
+	RET
+DSPM01:	LD	A,DMRXM		; Switch to scrolling message display.
+	LD	(DMODE),A
+	CALL	DSCFG
+	DEFB	#3C, #01, #07, #80+20, 0
+	LD	A,20
+	LD	(CPOS),A
+DSPM02:	LD	A,C		; Restore character.
+	CP	" "		; Convert all non-printable to space.
+	JR	NC,DSPM03
+	LD	A," "
+DSPM03:	RST	DISP
+	LD	A,(CPOS)	; Update cursor position.
+	DEC	A
+	JR	NZ,DSPM05	; Test for cursor wrap around.
+	CALL	DSPOSN		; Reset cursor position.
+	LD	A,40		; Reset counter.
+DSPM05:	LD	(CPOS),A
+	LD	A,C		; Restore registers.
+	POP	BC
+	RET
+;
+; Update clock display.
+;
+CLKUPD:	LD	HL,SEC		; Save current time.
+	LD	BC,6
+	LD	DE,CLKB
+	LDIR
+	LD	C,A		; Save clock changed bits.
+	XOR	A		; And reset them.
+	LD	(CHTIM),A
+	LD	A,C		; Restore clock changed bits.
+	AND	#3F		; Mask off 2 msb.
+	LD	B,8		; Number of bits.
+	LD	HL,CLKB+8	; Pointer to clock buffer.
+	LD	DE,CLKDP+8	; Pointer to display position buffer.
+CLKU01:	DEC	HL		; Update pointers.
+	DEC	DE
+	RLCA			; Test bit.
+	JR	C,CLKU02
+	DJNZ	CLKU01
+	RET
+CLKU02:	LD	A,(DE)		; Get position on display.
+	DEC	DE
+	CALL	DSPOSN		; And position cursor.
+	LD	A,(HL)		; Get number to display.
+	DEC	HL
+	LD	C,A		; And save it.
+	AND	#F0		; Extract high digit.
+	RRCA			; Convert to ASCII.
+	RRCA
+	RRCA
+	RRCA
+	ADD	A,"0"
+	RST	DISP		; And display it.
+	LD	A,C		; Restore low digit.
+	AND	#0F		; Convert to ASCII.
+	ADD	A,"0"
+	RST	DISP		; And dispay it.
+	DJNZ	CLKU02		; Repeat for each digit pair to update.
+	RET
+;
+CLKDP:	DEFB	17, 14, 11, 1, 4, 7	; Position on display of time & date.
+;
+; Skip over string pointed to by HL. On exit HL points one byte beyond
+; character with msb set. Flags are preserved.
+;
+SKSTR:	PUSH	AF		; Preserve flags.
+SKS1:	BIT	7,(HL)		; Test for end of string.
+	INC	HL		; Increment pointer.
+	JR	Z,SKS1		; Repeat until end of string.
+	POP	AF		; Restore flags.
+	RET
+;
+; Transmitter selection menu. Known transmitters first, then unknown.
+;
+MUTX:	LD	A,DMTXR		; Update display mode.
+	CALL	SETDM
+;
+	LD	HL,TXNM		; Pointer to transmitter names.
+	LD	DE,MSGSEL	; Pointer to flags.
+	LD	B,26		; Number of letters.
+MUTX00:	LD	A,(HL)		; Test for known transmitter.
+	AND	#80
+	CALL	NZ,SKSTR	; Skip unknown transmitters.
+	CALL	Z,MUTX01	; Display known ones.
+	INC	DE		; Skip to next transmitter.
+	DJNZ	MUTX00		; Loop for all transmitters.
+;
+	LD	HL,TXNM		; Pointer to transmitter names.
+	LD	DE,MSGSEL	; Pointer to flags.
+	LD	B,26		; Number of letters.
+MUTX0A:	LD	A,(HL)		; Test for unknown transmitter.
+	AND	#80
+	CALL	Z,SKSTR		; Skip over known transmitters.
+	CALL	NZ,MUTX01	; Display unknown ones.
+	INC	DE		; Skip to next transmitter.
+	DJNZ	MUTX0A		; Loop for all transmitters.
+	JP	MENU
+;
+; Select saving of transmitter.
+;
+MUTX01:	CALL	DSCLR		; Clear display.
+	CALL	DSSTR		; Display transmitter name.
+MUTX02:	CALL	DSLIN2		; Second display line.
+	CALL	DSTXT
+	DEFC	"Save: "
+	LD	A,(DE)		; Test transmitter save flag.
+	BIT	BTXID,A
+	JR	NZ,MUTX03
+	CALL	DSTXT		; Don't save.
+	DEFC	"NO "
+	JR	MUTX04
+MUTX03:	CALL	DSTXT		; Do save.
+	DEFC	"YES"
+MUTX04:	LD	A,64+6		; Position cursor.
+	CALL	DSPOSN
+MUTX05:	CALL	GETKEY		; Get key press.
+	CP	MKY1		; Key 1 pressed ?
+	JR	Z,MURET		; Return to main menu.
+	CP	MKY3		; Key 3 pressed ?
+	JR	NZ,MUTX06
+	LD	A,(DE)		; Get flags byte.
+	SET	BTXID,A		; Set transmitter name bit.
+	LD	(DE),A		; And save.
+	JR	MUTX02
+MUTX06:	CP	MKY4		; Key 4 pressed ?
+	JR	NZ,MUTX07
+	LD	A,(DE)		; Get flags byte.
+	RES	BTXID,A		; Reset transmitter name bit.
+	LD	(DE),A		; And save.
+	JR	MUTX02
+MUTX07:	CP	MKY2		; Key 2 pressed ?
+	JR	NZ,MUTX05
+	RET
+;
+MURET:	POP	HL		; Pop return address.
+	JP	MENU
+;
+; Message type selection menu. Known message types first, then unknown.
+;
+MUMT:	LD	A,DMMST		; Update display mode.
+	CALL	SETDM
+;
+	LD	HL,MSGT		; Pointer to message types.
+	LD	DE,MSGSEL	; Pointer to flags.
+	LD	B,26		; Number of letters.
+MUMT00:	LD	A,(HL)		; Test for known message type.
+	AND	#80
+	CALL	NZ,SKSTR	; Skip over unknown message types.
+	CALL	Z,MUMT01	; Display known ones.
+	INC	DE		; Skip to next transmitter.
+	DJNZ	MUMT00		; Loop for all message types.
+;
+	LD	HL,MSGT		; Pointer to message types.
+	LD	DE,MSGSEL	; Pointer to flags.
+	LD	B,26		; Number of letters.
+MUMT0A:	LD	A,(HL)		; Test for unknown message type.
+	AND	#80
+	CALL	Z,SKSTR		; Skip over known message types.
+	CALL	NZ,MUMT01	; Display unknown ones.
+	INC	DE		; Skip to next transmitter.
+	DJNZ	MUMT0A		; Loop for all message types.
+	JP	MENU
+;
+;	Select saving and auto-printing of message type.
+;
+MUMT01:	CALL	DSCLR		; Clear display.
+	CALL	DSSTR		; Display message type.
+MUMT02:	CALL	DSLIN2		; Second display line.
+	CALL	DSTXT
+	DEFC	"Save: "
+	LD	A,(DE)		; Test transmitter save flag.
+	BIT	BMSGT,A
+	JR	NZ,MUMT03
+	CALL	DSTXT		; Don't save.
+	DEFC	"NO "
+	JR	MUMT04
+MUMT03:	CALL	DSTXT		; Do save.
+	DEFC	"YES"
+MUMT04:	LD	A,64+10		; Half way along second line.
+	CALL	DSPOSN
+	CALL	DSTXT
+	DEFC	"Print: "
+	LD	A,(DE)		; Test transmitter save flag.
+	BIT	BMSGP,A
+	JR	NZ,MUMT05
+	CALL	DSTXT		; Don't print.
+	DEFC	"NO "
+	JR	MUMT06
+MUMT05:	CALL	DSTXT		; Do print.
+	DEFC	"YES"
+MUMT06:	LD	A,64+6
+	CALL	DSPOSN		; Position cursor.
+MUMT07:	CALL	GETKEY		; Get key press.
+	CP	MKY1		; Key 1 pressed ?
+	JP	Z,MURET		; Return to main menu.
+	CP	MKY3		; Key 3 pressed ?
+	JR	NZ,MUMT10
+	LD	A,(DE)		; Get flags byte.
+	SET	BMSGT,A		; Set transmitter name bit.
+	LD	(DE),A		; And save.
+	CALL	DSTXT		; Dispay new save status.
+	DEFC	"YES"
+	LD	A,64+17		; Position cursor on print selection.
+	CALL	DSPOSN
+MUMT08:	CALL	GETKEY		; Get key press.
+	CP	MKY1		; Key 1 pressed ?
+	JP	Z,MURET		; Return to main menu.
+	CP	MKY2		; Key 2 pressed ?
+	RET	Z
+	CP	MKY3		; Key 3 pressed ?
+	JR	NZ,MUMT09
+	LD	A,(DE)		; Get flags byte.
+	SET	BMSGP,A		; Set message print flag.
+	LD	(DE),A		; And save.
+	JR	MUMT02
+MUMT09:	CP	MKY4		; Key 4 pressed ?
+	JR	NZ,MUMT08
+	LD	A,(DE)		; Get flags byte.
+	RES	BMSGP,A		; Reset message print flag.
+	LD	(DE),A		; And save.
+	JP	MUMT02
+MUMT10:	CP	MKY4		; Key 4 pressed ?
+	JR	NZ,MUMT11
+	LD	A,(DE)		; Get flags byte.
+	RES	BMSGT,A		; Reset message save bit.
+	RES	BMSGP,A		; And message print bit.
+	LD	(DE),A		; And save.
+	JP	MUMT02
+MUMT11:	CP	MKY2		; Key 2 pressed ?
+	JR	NZ,MUMT07
+	RET
+;
+; Setting the clock/calander.
+;
+CLKS:	LD	A,DMCLK		; Update display mode.
+	CALL	SETDM
+	LD	HL,MIN		; Pointer to current time.
+	LD	DE,CLKB		; Pointer to clock edit buffer.
+	LD	B,5		; Number of digit pairs (ignore seconds).
+CLKS01:	LD	A,(HL)		; Get BCD digit pair.
+	AND	#0F		; Extract low digit.
+	ADD	A,"0"		; Convert to ASCII.
+	LD	(DE),A		; Store in edit buffer.
+	INC	DE
+	LD	A,(HL)		; Get BCD pair again.
+	INC	HL
+	RRA			; Shift down high digit.
+	RRA
+	RRA
+	RRA
+	AND	#0F		; Convert to ASCII.
+	ADD	A,"0"
+	LD	(DE),A		; Store in edit buffer.
+	INC	DE
+	DJNZ	CLKS01		; Repeat for each digit pair.
+	CALL	DSCLR		; Clear display.
+	CALL	DSTXT
+	DEFC	"Date: "
+	LD	HL,CLKB+4	; Pointer to day.
+	LD	C,(HL)		; Units of day.
+	INC	HL
+	LD	A,(HL)		; Tens of day.
+	INC	HL
+	RST	DISP		; Display it.
+	LD	A,C		; And units.
+	RST	DISP
+	LD	A,"/"		; Separator.
+	RST	DISP		; Display it.
+	LD	C,(HL)		; Units of month.
+	INC	HL
+	LD	A,(HL)		; Tens of month
+	INC	HL
+	RST	DISP		; Display it.
+	LD	A,C		; And units.
+	RST	DISP
+	LD	A,"/"		; Separator.
+	RST	DISP		; Display it.
+	LD	C,(HL)		; Units of year.
+	INC	HL
+	LD	A,(HL)		; Tens of year
+	INC	HL
+	RST	DISP		; Display it.
+	LD	A,C		; And units.
+	RST	DISP
+	CALL	DSLIN2		; Second line.
+	CALL	DSTXT
+	DEFC	"Time: "
+	LD	HL,CLKB+3	; Pointer to tens of hours.
+	LD	A,(HL)		; Display tens of hours.
+	DEC	HL
+	RST	DISP
+	LD	A,(HL)		; Units of hours.
+	DEC	HL
+	RST	DISP
+	LD	A,":"		; Separator.
+	RST	DISP
+	LD	A,(HL)		; Tens of minutes.
+	DEC	HL
+	RST	DISP
+	LD	A,(HL)		; Units of minutes.
+	DEC	HL
+	RST	DISP
+	LD	IX,CLKB+9	; Pointer to tens of years.
+	LD	IY,CLKE		; Pointer to clock limits and cursor positions.
+	LD	B,10		; Number of digits.
+CLKS02:	LD	C,(IY+1)	; Cursor position.
+	LD	D,(IY+0)	; Upper limit.
+	LD	E,"0"
+	LD	A,D		; Test for special cases.
+	CP	#80
+	JR	C,CLKS06
+	JR	NZ,CLKS03
+	LD	DE,"91"		; Units of months (1-9).
+	LD	A,(IX+1)	; Test for tens set.
+	CP	"1"
+	JR	NZ,CLKS06
+	LD	DE,"20"		; Months 10-12.
+	JR	CLKS06
+CLKS03:	CP	#81
+	JR	NZ,CLKS04
+	LD	D,"3"		; Tens of days.
+	LD	A,(IX+2)	; Test for Feburary.
+	CP	"0"
+	JR	NZ,CLKS06
+	LD	A,(IX+1)
+	CP	"2"
+	JR	NZ,CLKS06
+	LD	D,"2"
+	JR	CLKS06
+CLKS04:	CP	#82
+	JR	NZ,CLKSX1
+	LD	D,"9"		; Units of days.
+	LD	A,(IX+1)	; Test tens of days for start of month.
+	CP	"0"
+	JR	NZ,CLKS4A
+	INC	E		; LOWEST DAY NUMBER IS 1.
+	JR	CLKS06
+CLKS4A:	CP	"2"
+	JR	C,CLKS06
+	JR	Z,CLKS05
+	LD	A,(IX+3)	; Tens of months.
+	AND	#01		; Extract final bit.
+	ADD	A,(IX+2)	; Add units of months (months 10-12 become 1-3).
+	CP	"8"		; Carry flag set except for months 8 & 9.
+	ADC	A,1		; Change parity of those months.
+	AND	#01		; Set 30 or 31 limit according to parity.
+	ADD	A,"0"
+	LD	D,A
+	JR	CLKS06
+CLKS05:	LD	A,(IX+3)	; Test for Feburary.
+	CP	"0"
+	JR	NZ,CLKS06
+	LD	A,(IX+2)
+	CP	"2"
+	JR	NZ,CLKS06
+	LD	A,(IX+5)	; Test for leap years.
+	SUB	"0"
+	ADD	A,A
+	ADD	A,(IX+4)
+	AND	#03
+	JR	Z,CLKS06
+	DEC	D		; Upper limit of 28 for Feb.
+	JR	CLKS06
+CLKSX1:	LD	D,"9"		; Units of hours.
+	LD	A,(IX+1)	; Test tens of hours.
+	CP	"2"
+	JR	NZ,CLKS06
+	LD	D,"3"		; Maximum of 23 hours.
+CLKS06:	LD	A,(IX+0)	; Get current value.
+	CP	D		; Check upper limit.
+	JR	C,CLKS07
+	JR	Z,CLKS07
+	LD	A,D
+CLKS07:	CP	E		; Check lower limit.
+	JR	NC,CLKS08
+	LD	A,E
+CLKS08:	LD	L,A		; Save digit.
+	LD	A,C		; Position cursor.
+	CALL	DSPOSN
+CLKS09:	LD	A,L		; Display digit.
+	RST	DISP
+	LD	A,C		; Re-position cursor.
+	CALL	DSPOSN
+CLKS10:	CALL	GETKEY		; Wait for key press.
+	CP	MKY1		; Key 1 pressed ?
+	JP	Z,MENU
+	CP	MKY3		; Key 3 pressed ?
+	JR	NZ,CLKS11
+	INC	L		; Increment digit.
+	LD	A,D		; Test for wrap around.
+	CP	L
+	JR	NC,CLKS09
+	LD	L,E		; Set to lower limit.
+	JR	CLKS09
+CLKS11:	CP	MKY4		; Key 4 pressed ?
+	JR	NZ,CLKS12
+	DEC	L		; Decrement digit.
+	LD	A,L		; Test for wrap around.
+	CP	E
+	JR	NC,CLKS09
+	LD	L,D		; Set to upper limit.
+	JR	CLKS09
+CLKS12:	CP	MKY2		; Key 2 pressed ?
+	JR	NZ,CLKS10
+	LD	(IX+0),L	; Save updated digit.
+	DEC	IX		; Update pointers.
+	INC	IY
+	INC	IY
+	DEC	B
+	JP	NZ,CLKS02	; Loop for each digit.
+	LD	HL,CLKB+9	; Pointer to editted date and time.
+	LD	DE,YEAR
+	LD	B,5		; Number of digit pairs.
+CLKS13:	LD	A,(HL)		; Get tens.
+	DEC	HL
+	SUB	"0"
+	RLCA			; Convert from ASCII to BCD.
+	RLCA
+	RLCA
+	RLCA
+	ADD	A,(HL)		; Add the units part.
+	DEC	HL
+	SUB	"0"
+	LD	(DE),A		; Store BCD pair.
+	DEC	DE
+	DJNZ	CLKS13
+	XOR	A		; Zero seconds.
+	LD	(DE),A
+	LD	DE,TKMIN	; Reset tick count.
+	LD	(TICKS),DE
+	JP	MENU
+;
+CLKE:	DEFB	"9", 12, "9", 13, "1", 9, #80, 10, #81, 6, #82, 7
+	DEFB	"2", 64+6, #83, 64+7, "5", 64+9, "9", 64+10
+;
+; Get next character from message buffer.
+;
+GETCH:	LD	A,D		; Test for outstanding errors.
+	CP	#80
+	JR	NC,GETC02
+	CP	#60		; Or spaces.
+	JR	NC,GETC04
+	LD	A,H		; Check valid page pointer.
+	CP	MPMIN
+	JR	C,GETC06
+	INC	L		; Increment pointer.
+	JR	NZ,GETC01	; Test for end of page.
+	LD	L,PGCONT	; Find address of next page.
+	LD	H,(HL)
+	LD	L,PGDATA	; Pointer to start of data in next page.
+	LD	A,H		; Check valid page pointer.
+	CP	MPMIN
+	JR	C,GETC06
+GETC01:	LD	A,(HL)		; Get next character.
+	CP	#60		; Test for space or error flags.
+	RET	C
+	LD	D,A
+	CP	#80
+	JR	C,GETC04
+GETC02:	DEC	D		; Decrement error count.
+	CP	#82		; Test for end of errors.
+	JR	NC,GETC03
+	LD	D,0		; Clear errors flag.
+GETC03:	LD	A,"*"		; Return error character.
+	RET
+GETC04:	DEC	D		; Decrement space count.
+	CP	#62		; Test for end of spaces.
+	JR	NC,GETC05
+	LD	D,0		; Clear spaces flag.
+GETC05:	LD	A," "		; Return space character.
+	RET
+GETC06:	LD	A,ETX		; Return end of text code.
+	RET
+;
+; Find the transmitter or message identification string selected by A.
+;
+FINDID:	SUB	"A"		; Calculate index.
+	JR	C,FIND05	; Invalid letter.
+	JR	Z,FIND02	; No strings to skip.
+	CP	27
+	JR	NC,FIND05	; Invalid letter.
+	LD	B,A		; Number of strings to skip.
+FIND01:	BIT	7,(HL)		; Test for end of string.
+	INC	HL
+	JR	Z,FIND01
+	DJNZ	FIND01		; Skip each string.
+FIND02:	LD	B,3		; Initial characters to skip.
+FIND04:	BIT	7,(HL)		; Test for premature end.
+	RET	NZ
+	INC	HL		; Skip each character.
+	DJNZ	FIND04
+	RET
+FIND05:	AND	A		; Error - clear zero flag.
+	RET
+;
+; List text of message
+; --------------------
+;
+LIST:	LD	A,DMLST		; Set display mode.
+	CALL	SETDM
+	LD	A,(LSTMSG)	; Start with latest message.
+LIST01:	AND	A		; Test for no message.
+	JP	Z,MENU
+	LD	(CURMSG),A	; Save current message start.
+	LD	H,A		; Pointer to start of message text.
+	LD	L,PGDATA-1	; (GETCH increments pointer first).
+	CALL	DSCLR		; Clear display.
+	LD	A," "		; Blank list buffer.
+	LD	B,2*SWDTH
+	LD	DE,LSTBUF
+LIST02:	LD	(DE),A
+	INC	DE
+	DJNZ	LIST02
+	LD	D,0		; Reset space and error count.
+	CALL	GETCH		; Get transmitter id.
+	RST	DISP		; Display it.
+	PUSH	HL		; Find transmitter name.
+	LD	HL,TXNM
+	CALL	FINDID
+	JR	NZ,LIST2A
+	LD	A,3		; And display it.
+	CALL	DSPOSN
+	CALL	DSSTR
+	LD	A,1		; Restore cursor position.
+	CALL	DSPOSN
+LIST2A:	POP	HL
+	CALL	GETCH		; Get message id.
+	RST	DISP		; Display it.
+	PUSH	HL		; Find message type description.
+	LD	HL,MSGT
+	CALL	FINDID
+	JR	NZ,LIST2B
+	LD	A,64+3		; And display it.
+	CALL	DSPOSN
+	CALL	DSSTR
+LIST2B:	POP	HL
+	CALL	DSLIN2		; Position cursor on second line.
+	CALL	GETCH		; Display sequence number.
+	RST	DISP
+	CALL	GETCH
+	RST	DISP
+	XOR	A
+	LD	C,A		; Zero line length.
+	LD	B,A		; And word length.
+	LD	IX,WDBUF	; Pointer to word buffer.
+	LD	IY,LSTBUF+SWDTH	; Pointer to second line of screen buffer.
+	CALL	GETKEY		; Get key press.
+	LD	E,A
+	JR	LIST07
+LIST03:	CALL	GETCH		; Get next character.
+	CP	" "		; Test for printable character.
+	JR	Z,LIST04
+	JR	C,LIST05
+	CALL	LSTCHR		; Save character.
+	JR	LIST07
+LIST04:	CALL	LSTWRD		; Display the word.
+	JR	LIST07
+LIST05:	CP	CR		; Test for line feed.
+	JR	NZ,LIST06
+	CALL	LSTWRD		; Display word.
+	LD	A,E		; Test key press.
+	CP	MKY2		; Jump if not key 2.
+	JR	NZ,LIST08
+	CALL	LSTLIN		; List line.
+	JR	LIST07
+LIST06:	CP	ETX		; Test for end of message.
+	JR	NZ,LIST03
+	CALL	LSTWRD		; Display word.
+	LD	A,E		; Test key press.
+	CP	MKY2		; Jump if not key 2.
+	JR	NZ,LIST08
+	CALL	LSTLIN		; List line.
+	JR	LIST08
+LIST07:	LD	A,E		; Get key press (if any).
+	CP	MKY2		; Key 2 pressed ?
+	JR	Z,LIST03	; Continue listing.
+LIST08:	CP	MKY1		; Key 1 pressed ?
+	JP	Z,MENU		; Return to main menu.
+	CP	MKY4		; Key 4 pressed ?
+	JR	NZ,LIST11
+	CALL	DSCLR		; Prompt for printing.
+	CALL	DSTXT
+	DEFC	"Print this message ?"
+	CALL	DSLIN2
+	CALL	DSTXT
+	DEFC	"Menu Next Yes  No"
+LIST09:	CALL	GETKEY		; Get key pressed.
+	CP	MKY1
+	JP	Z,MENU
+	CP	MKY2
+	JR	Z,LIST11
+	CP	MKY3
+	JR	Z,LIST10
+	LD	A,(CURMSG)	; Redisplay current message.
+	JP	LIST01
+LIST10:	LD	A,(CURMSG)	; Print the current message.
+	CALL	PRTMSG
+LIST11:	LD	L,PGPREV	; Move on to previous message.
+	LD	A,(HL)
+	JP	LIST01
+;
+; Add a character to word buffer.
+;
+LSTCHR:	PUSH	AF		; Save character.
+	LD	A,B		; Check word fits on line.
+	CP	SWDTH
+	JR	C,LSTC01
+	LD	A,(WDBUF+SWDTH-1)	; Save previous character of word.
+	PUSH	AF
+	LD	A,"-"		; Replace by hyphen.
+	LD	(WDBUF+SWDTH-1),A
+	CALL	LSTWRD		; Output the word.
+	LD	B,1		; Update word length.
+	POP	AF		; Restore previous character.
+	LD	IX,WDBUF
+	LD	(IX+0),A
+	INC	IX
+LSTC01:	POP	AF		; Restore current character.
+	LD	(IX+0),A	; Add to word buffer.
+	INC	IX
+	INC	B		; Count word length.
+	RET
+;
+; List the current word.
+;
+LSTWRD:	LD	A,B		; Test for empty word buffer.
+	AND	A
+	RET	Z
+	LD	A,C		; Test for word fitting on line.
+	AND	A		; Empty line ?
+	JR	Z,LSTW02
+	INC	A		; Space before word.
+	ADD	A,B		; Add length of new word.
+	CP	SWDTH+1
+	JR	NC,LSTW01	; Jump if no room.
+	LD	(IY+0)," "	; Space between words.
+	INC	IY
+	INC	C		; Increment line length.
+	JR	LSTW02
+LSTW01:	CALL	LSTLIN		; List line.
+LSTW02:	LD	IX,WDBUF	; Pointer to start of word buffer.
+LSTW03:	LD	A,(IX+0)	; Copy word to line.
+	INC	IX
+	LD	(IY+0),A
+	INC	IY
+	INC	C
+	DJNZ	LSTW03
+	LD	IX,WDBUF	; Reset word buffer.
+	RET
+;
+; List a line of text.
+;
+LSTLIN:	LD	A,C		; Test for empty line.
+	AND	A
+	RET	Z
+	PUSH	HL		; Save registers.
+	PUSH	BC
+	PUSH	DE
+	CALL	DSCLR		; Clear display.
+	LD	HL,LSTBUF	; Pointer to first line of text.
+	LD	B,SWDTH		; Width of line.
+LSTL01:	LD	A,(HL)		; Next character to display.
+	INC	HL
+	RST	DISP		; Display it.
+	DJNZ	LSTL01
+	LD	DE,LSTBUF	; Pointer to first line in buffer.
+	LD	B,SWDTH
+	LD	A,64
+	CALL	DSLIN2		; Cursor on second line of display.
+LSTL02:	LD	A,(HL)		; Get character from second line.
+	RST	DISP		; Display it.
+	LD	(DE),A		; Copy to first line.
+	INC	DE
+	LD	(HL)," "	; Blank second line in buffer.
+	INC	HL
+	DJNZ	LSTL02
+	POP	DE		; Restore registers.
+	POP	BC
+	POP	HL
+	LD	C,0		; Reset line length.
+	LD	IY,LSTBUF+SWDTH	; Reset line pointer.
+	CALL	GETKEY		; Wait for key press.
+	LD	E,A		; Store result.
+	RET
+;
+;-----------------------------------------------------------------------------
+;
+ROM4:
+	CHAIN	NAVTEX04.Z80

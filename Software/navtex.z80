@@ -1,0 +1,430 @@
+;	NAVTEX Data Decoding Software
+;	-----------------------------
+;
+; Coding history:
+;
+;	WJB	22/ 7/93	Investigation of bit format.
+;	WJB	22/ 7/93	Character decoding.
+;	WJB	23/ 7/93	Save messages to disc.
+;	WJB	25/ 8/93	Cope with multiple messages with loss
+;                               of data lock.
+;
+; Main program
+; ------------
+;
+	LOAD	#100
+	ORG	#100
+;
+	CALL	NOTE
+	DEFC	"\0D\0ANAVTEX\0D\0A\0AStart NAVTEX data ...\0D\0A"
+	LD	HL,0
+	LD	(ISHL),HL	; Initialise interupt registers.
+	LD	(ISBC),HL
+	LD	(ISDE),HL
+	LD	HL,HLOCK	; Initialise lock hold counter.
+	LD	(ULK),HL
+	LD	DE,FIG		; Default to figure case.
+	LD	IY,MSSG		; Message storeage buffer.
+	EXX
+	LD	IX,PAST		; Circular buffer for FEC.
+	LD	BC,#0300
+	LD	DE,TOR
+	CALL	WLOCK		; Wait for data lock.
+	CALL	CTCINI		; Initialise interupts.
+NEXT:	XOR	A		; Wait for next character.
+	LD	(DONE),A
+WAIT:	CALL	KEYIN		; Test for key press.
+	AND	A
+	JR	NZ,EXIT
+	LD	A,(DONE)	; Test character ready flag.
+	AND	A
+	JR	Z,WAIT
+	LD	A,(ICH)
+	LD	H,0		; Obtain code number.
+	LD	L,A
+	ADD	HL,DE
+	LD	A,(HL)
+	CP	33		; Set character phasing.
+	JR	C,D2
+	JR	Z,D1
+	LD	C,0		; Phasing signal 2.
+	JR	D2
+D1:	LD	C,1		; Phasing signal 1.
+D2:	PUSH	AF
+	LD	A,C		; Toggle character index.
+	XOR	1
+	LD	C,A
+	JR	Z,D3		; Jump if second copy.
+	POP	AF
+	LD	(IX+0),A	; Store in past buffer.
+	INC	IX		; Increment circular buffer.
+	DJNZ	NEXT
+	LD	IX,PAST
+	LD	B,3
+	JR	NEXT
+D3:	POP	AF
+	CP	32		; Skip phasing signals.
+	JP	P,NEXT
+;	PUSH	AF
+;	CALL	TYPHEX
+;	LD	A,TAB
+;	CALL	TYPCH
+;	LD	A,(IX+0)
+;	CALL	TYPHEX
+;	CALL	TYPEOL
+;	POP	AF
+	EXX			; Second copy.
+	CP	-1		; Test for error.
+	JR	Z,D5
+	LD	C,A		; Save second copy.
+	LD	A,(IX+0)	; Test first copy.
+	CP	-1
+	JR	Z,D4
+	CP	C		; Compare two.
+	JR	Z,D6
+	LD	A,-1		; Differ.
+	JR	D6
+D4:	LD	A,C		; Second valid.
+	JR	D6
+D5:	LD	A,(IX+0)	; First valid.
+D6:	CP	-1		; Invalid character.
+	JR	Z,ERR
+	CP	28		; Letters shift.
+	JR	NZ,D7
+	LD	DE,LTR
+	JR	SKIP
+D7:	CP	29		; Figures shift.
+	JR	NZ,D8
+	LD	DE,FIG
+	JR	SKIP
+D8:	LD	H,0		; Convert to ASCII.
+	LD	L,A
+	ADD	HL,DE
+	LD	A,(HL)
+	JR	SHOW
+ERR:	LD	A,"*"		; Error character.
+SHOW:	LD	(IY+0),A	; Save character.
+	INC	IY
+	CALL	TYPCH		; Display character.
+SKIP:	EXX
+	JP	NEXT
+;
+; Abort conditions.
+;
+EXIT:	CALL	CTCRST
+	CALL	NOTE
+	DEFC	"\0D\0A\0AProgram terminated.\0D\0A"
+;
+; Write text to disc.
+;
+	LD	(IY+0),EOF	; Append terminator.
+	XOR	A		; Zero current rcord and extent.
+	LD	(DFCB+12),A
+	LD	(DFCB+32),A
+	LD	C,FMAKE		; Open output file.
+	LD	DE,DFCB
+	CALL	BDOS
+	INC	A		; Test for error.
+	JR	Z,FERR1
+	PUSH	IY		; Calculate file size.
+	POP	HL
+	LD	BC,-MSSG
+	ADD	HL,BC
+	RL	L		; Convert to sectors.
+	RL	H
+	INC	H
+	LD	B,H		; Initialise write loop.
+	LD	DE,MSSG
+WR1:	PUSH	BC		; Save registers.
+	PUSH	DE
+	LD	C,FDMA		; Set DMA address.
+	CALL	BDOS
+	LD	C,FWRITE	; Write sector.
+	LD	DE,DFCB
+	CALL	BDOS
+	AND	A
+	JR	NZ,FERR2
+	POP	DE		; Restore registers.
+	POP	BC
+	LD	HL,128		; Increment sector pointer.
+	ADD	HL,DE
+	EX	DE,HL
+	DJNZ	WR1
+	LD	C,FCLOSE	; Close file.
+	LD	DE,DFCB
+	CALL	BDOS
+	INC	A
+	JR	Z,FERR3
+	JP	WBOOT
+;
+; File errors.
+;
+FERR1:	CALL	FATAL
+	DEFC	"\0D\0AOpen error on output file.\0D\0A"
+;
+FERR2:	CALL	FATAL
+	DEFC	"\0D\0AWrite error on output file.\0D\0A"
+;
+FERR3:	CALL	FATAL
+	DEFC	"\0D\0AClose error on output file.\0D\0A"
+;	CALL	NOTE
+;	DEFC	"\0AHL = "
+;	LD	A,H
+;	CALL	TYPHEX
+;	LD	A,L
+;	CALL	TYPHEX
+;	CALL	NOTE
+;	DEFC	"\0D\0ABC = "
+;	LD	A,B
+;	CALL	TYPHEX
+;	LD	A,C
+;	CALL	TYPHEX
+;	CALL	NOTE
+;	DEFC	"\0D\0ADE = "
+;	LD	A,D
+;	CALL	TYPHEX
+;	LD	A,E
+;	CALL	TYPHEX
+;	CALL	TYPEOL
+;	JP	WBOOT
+;
+; Definitions
+; -----------
+;
+PORT:	EQU	#04		; Data input port.
+MLOCK:	EQU	#02		; Data Lock bit mask.
+MDATA:	EQU	#08		; Data Bit mask.
+CTC0:	EQU	#08		; CTC Channel 0.
+CTC1:	EQU	#09		; CTC Channel 1.
+CTC2:	EQU	#0A		; CTC Channel 2.
+CTC3:	EQU	#0B		; CTC Channel 3.
+HLOCK:	EQU	6000		; Lock hold time (multiple of 1/1200 s)
+;
+; Subroutines
+; -----------
+;
+	INCLUDE	SCREEN.Z80
+;
+; Wait for Data Lock.
+;
+WLOCK:	IN	A,PORT		; Read bits.
+	AND	MLOCK		; Test lock bit.
+	JR	Z,WLOCK		; Repeat if not set.
+	RET
+;
+; Program CTC for approx 1200 Hz interupt.
+;
+CTCINI:	CALL	CTCRST		; Reset CTC.
+	IM	2		; Set vectored interupt mode.
+	LD	A,IVEC/256	; Set interupt jump table.
+	LD	I,A
+	LD	A,#FF & IVEC	; Lower address.
+	OUT	CTC0,A
+	LD	A,#A7		; Set timer mode.
+	OUT	CTC3,A
+	LD	A,13		; Time constant.
+	OUT	CTC3,A
+	EI			; Enable interupts.
+	RET
+;
+; Reset CTC.
+;
+CTCRST:	DI			; Disable interupts.
+	LD	A,3		; Reset control word.
+	OUT	CTC0,A		; Reset all channels.
+	OUT	CTC1,A
+	OUT	CTC2,A
+	OUT	CTC3,A
+	OUT	CTC0,A		; And a second time.
+	OUT	CTC1,A
+	OUT	CTC2,A
+	OUT	CTC3,A
+	RETI
+;
+; Lock lost processing.
+;
+NOLOCK:	POP	HL		; Clean up stack.
+;	LD	A,E		; Test sync level.
+;	CP	#30
+;	JR	C,NL1		; Jump if not character sync.
+;	CALL	TYPEOL		; Start new screen line.
+;	LD	(IY+0),CR	; And in data.
+;	INC	IY
+NL1:	LD	DE,0		; Reset sync level.
+	JR	ISF
+;
+; Interupt service routine.
+;
+ISR:	PUSH	DE		; Save registers.
+	PUSH	BC
+	PUSH	HL
+	PUSH	AF
+	LD	HL,(ISHL)	; Load interupt registers.
+	LD	BC,(ISBC)
+	LD	DE,(ISDE)
+	IN	A,PORT		; Read data.
+;	XOR	MDATA		; Invert data bit.
+	OR	E		; Combine with sync level.
+	LD	E,A		; And save it.
+;	AND	MLOCK		; Check still locked.
+;	JP	Z,NOLOCK
+;	LD	A,E		; Check sync level.
+	CP	#10
+	JR	NC,SY1
+	AND	MLOCK
+	JR	Z,ISF
+	LD	A,E		; Get data bit.
+	LD	DE,#0010	; Set level 1 sync.
+	AND	MDATA		; And test it.
+	JR	Z,ISF
+	DEC	D		; Copy into all bits of D.
+ISF:	LD	(ISHL),HL	; Save interupt registers.
+	LD	(ISBC),BC
+	LD	(ISDE),DE
+	POP	AF		; Restore active registers.
+	POP	HL
+	POP	BC
+	POP	DE
+ISX:	EI			; Re-enable interupts.
+	RETI
+;
+SY1:	AND	MLOCK		; Check data lock.
+	JR	NZ,LK
+	PUSH	HL
+	LD	HL,(ULK)	; Lock time out.
+	DEC	HL
+	LD	(ULK),HL
+	JP	Z,NOLOCK
+	POP	HL
+	SCF			; Duplicate previous value.
+	BIT	0,D
+	JR	NZ,IS1
+	CCF
+	JR	IS1
+LK:	PUSH	HL		; Reset timeout counter.
+	LD	HL,HLOCK
+	LD	(ULK),HL
+	POP	HL
+	LD	A,E		; Restore data.
+	AND	MDATA		; And test it.
+	SCF			; Set carry flag.
+	JR	NZ,IS1
+	CCF			; Data zero, clear carry flag.
+IS1:	RL	D
+	LD	A,E		; Clear data from E.
+	AND	#F0
+	LD	E,A
+	CP	#20		; Test sync level.
+	JR	NC,SY2
+	LD	A,D		; Test for edge.
+	CP	#0F
+	JR	Z,FEDG
+	CP	#F0
+	JR	NZ,ISF
+FEDG:	LD	E,#20		; Set sync level 2.
+	LD	B,6
+	JR	LVL
+;
+SY2:	LD	A,D		; Test for edge.
+	CP	#0F
+	JR	Z,EDGE
+	CP	#F0
+	JR	NZ,LVL
+EDGE:	LD	A,B		; Syncronise clock.
+	CP	9
+	JR	NC,LVL
+	CP	6
+	JR	Z,LVL
+	JR	C,CS1
+	DEC	B
+	JR	LVL
+CS1:	CP	3
+	JR	C,LVL
+	INC	B
+LVL:	LD	A,B		; Average level over flat.
+	CP	7
+	JR	NC,CLK
+	BIT	0,D
+	JR	Z,CLK
+	INC	C
+CLK:	DJNZ	ISF		; Count parts of a pulse.
+	LD	A,C		; Get level count.
+	LD	BC,#0C00	; Reset counters.
+	CP	3		; Determine average level.
+	CCF
+	RL	L		; Rotate bit into HL.
+	RL	H
+	LD	A,E		; Check sync level.
+	CP	#30
+	JR	NC,SY3
+	LD	A,H		; Test for phasing pattern.
+	CP	#FC
+	JP	NZ,ISF
+	LD	A,L
+	CP	#33
+	JP	NZ,ISF
+	LD	E,#30		; Set sync level 3.
+;
+SY3:	LD	A,H		; Test for complete character.
+	AND	A
+	JP	Z,ISF
+	LD	A,L
+	AND	#7F
+	LD	(ICH),A
+	LD	A,1
+	LD	(DONE),A	; Set done flag.
+NRDY:	LD	HL,#0002	; Initialise marker flag.
+	JP	ISF
+;
+; Interupt vector table
+; ---------------------
+;
+ITAB:
+IVEC:	EQU	8*((ITAB-1)/8+1)
+	LOAD	IVEC
+	ORG	IVEC
+	DEFW	ISX, ISX, ISX, ISR
+;
+; Translation tables
+; ------------------
+;
+TOR:	DEFB	-1, -1, -1, -1, -1, -1, -1, -1	;   0
+	DEFB	-1, -1, -1, -1, -1, -1, -1, 26	;   8
+	DEFB	-1, -1, -1, -1, -1, -1, -1, 19	;  16
+	DEFB	-1, -1, -1, 27, -1, 30, 21, -1	;  24
+	DEFB	-1, -1, -1, -1, -1, -1, -1,  1	;  32
+	DEFB	-1, -1, -1, 31, -1, 28, 23, -1	;  40
+	DEFB	-1, -1, -1, 34, -1,  4, 29, -1	;  48
+	DEFB	-1, 20, 16, -1, 10, -1, -1, -1	;  56
+	DEFB	-1, -1, -1, -1, -1, -1, -1, 14	;  64
+	DEFB	-1, -1, -1,  7, -1, 13, 12, -1	;  72
+	DEFB	-1, -1, -1, 11, -1, 17,  6, -1	;  80
+	DEFB	-1,  8, 15, -1,  2, -1, -1, -1	;  88
+	DEFB	-1, -1, -1, 25, -1,  3, 32, -1	;  96
+	DEFB	-1, 18, 24, -1,  5, -1, -1, -1	; 104
+	DEFB	-1,  0, 22, -1,  9, -1, -1, -1	; 112
+	DEFB	33, -1, -1, -1, -1, -1, -1, -1	; 120
+;
+LTR:	DEFB	"A", "B", "C", "D", "E", "F", "G"
+	DEFB	"H", "I", "J", "K", "L", "M", "N"
+	DEFB	"O", "P", "Q", "R", "S", "T", "U"
+	DEFB	"V", "W", "X", "Y", "Z", #0D, #0A
+	DEFB	"l", "f", " ", "u", "b", "a", "r"
+;
+FIG:	DEFB	"-", "?", ":", "#", "3", "x", "y"
+	DEFB	"z", "8", "!", "(", ")", ".", ","
+	DEFB	"9", "0", "1", "4", "'", "5", "7"
+	DEFB	"=", "2", "/", "6", "+", #0D, #0A
+	DEFB	"l", "f", " ", "u", "b", "a", "r"
+;
+; Data
+; ----
+;
+DONE:	BYTE	1
+ICH:	BYTE	1
+ISHL:	WORD	1
+ISBC:	WORD	1
+ISDE:	WORD	1
+ULK:	WORD	1
+PAST:	BYTE	3
+MSSG:

@@ -1,0 +1,323 @@
+	INCLUDE	BDOS.Z80
+;
+; Text output routines - Sends messages to the list device.
+; List device is determined by value of TYPDEV:
+;
+;   2 - Console, 4 - Punch, 5 - Printer.
+;
+; There are entry points that preserve all registers.
+;
+TYPDEV:	DEFW	FTYPE		; Default output = Console.
+;
+; Character output routine, protected against control codes.
+;
+TYPCH0:	AND	#7F		; Clear high bit.
+	CP	" "		; Test for printable character.
+	JR	NC,TYPCH1
+	CP	TAB		; Tab.
+	JR	Z,TYPCH1
+	CP	LF		; Line feed.
+	JR	Z,TYPCH1
+	CP	CR		; Carriage return.
+	JR	Z,TYPCH1
+	PUSH	AF		; Save control code.
+	LD	A,"^"
+	CALL	TYPCH1
+	POP	AF
+	OR	#40		; Convert to printable character.
+;
+TYPCH1:	EXX			; Type character in A.
+	LD	E,A
+	LD	BC,(TYPDEV)
+	CALL	BDOS
+	EXX
+	RET
+;
+; Character printing routine that conserves all registers.
+;
+TYPCH:	PUSH	AF		; Save registers.
+	PUSH	HL
+	PUSH	BC
+	PUSH	DE
+	EXX
+	CALL	TYPCH0		; Type character.
+	EXX
+	POP	DE		; Restore registers.
+	POP	BC
+	POP	HL
+	POP	AF
+	RET
+;
+; Unprotected character printing routine that conserves all registers.
+; used for outputting screen control codes.
+;
+TYPCTL:	PUSH	AF		; Save registers.
+	PUSH	HL
+	PUSH	BC
+	PUSH	DE
+	EXX
+	CALL	TYPCH1		; Type character.
+	EXX
+	POP	DE		; Restore registers.
+	POP	BC
+	POP	HL
+	POP	AF
+	RET
+;
+; Output the value of A as a pair of Hex digits.
+;
+TYPHEX0:PUSH	BC		; Type value in A in hex.
+	LD	C,A		; Save value of A.
+	RRA			; Type high nibble.
+	RRA
+	RRA
+	RRA
+	CALL	TYPHEX1
+	LD	A,C		; Type low nibble.
+	CALL	TYPHEX1
+	LD	A,C		; Restore A.
+	POP	BC		; Restore BC.
+	RET
+;
+TYPHEX1:AND	#0F		; Type nibble.
+	CP	10
+	JR	NC,TYPHEX2
+	ADD	A,"0"
+	JR	TYPCH0
+TYPHEX2:ADD	A,"A"-10
+	JR	TYPCH0
+;
+; Hex printing routine that conserves all registers.
+;
+TYPHEX:	PUSH	AF		; Save registers.
+	PUSH	HL
+	PUSH	BC
+	PUSH	DE
+	EXX
+	CALL	TYPHEX0		; Type hex number.
+	EXX
+	POP	DE		; Restore registers.
+	POP	BC
+	POP	HL
+	POP	AF
+	RET
+;
+; Start a new line.
+;
+TYPEOL0:EXX
+	LD	BC,(TYPDEV)	; Carriage Return.
+	LD	E,CR
+	CALL	BDOS
+	LD	BC,(TYPDEV)	; Line Feed.
+	LD	E,LF
+	CALL	BDOS
+	EXX
+	RET
+;
+; End of Line printing routine that conserves all registers.
+;
+TYPEOL:	PUSH	AF		; Save registers.
+	PUSH	HL
+	PUSH	BC
+	PUSH	DE
+	EXX
+	CALL	TYPEOL0		; Type End of Line.
+	EXX
+	POP	DE		; Restore registers.
+	POP	BC
+	POP	HL
+	POP	AF
+	RET
+;
+; Type the contents of HL as an unsigned decimal number.
+;
+TYPDEC0:PUSH	DE		; Save DE.
+	XOR	A		; Clear leading digit flag.
+	LD	DE,-10000	; Output decade digits.
+	CALL	TYPDG
+	LD	DE,-1000
+	CALL	TYPDG
+	LD	DE,-100
+	CALL	TYPDG
+	LD	DE,-10
+	CALL	TYPDG
+	LD	A,L		; Output final digit.
+	ADD	A,"0"
+	CALL	TYPCH0
+	POP	DE		; Restore DE.
+	RET
+;
+; Calculate and output each decimal digit. Suppress leading zeros if
+; the msb of A is clear.
+;
+TYPDG:	AND	#80		; Zero digit.
+TYPDG1:	INC	A		; Subtraction loop.
+	ADD	HL,DE
+	JR	C,TYPDG1
+	SBC	HL,DE		; Add back last subtraction.
+	DEC	A
+	RET	Z		; Exit if leading zero.
+	ADD	A,"0"		; Convert digit to ASCII.
+	CALL	TYPCH0		; Output character.
+	OR	#80		; Set trailing digit flag.
+	RET
+;
+; Decimal printing routine that conserves all registers.
+;
+TYPDEC:	PUSH	AF		; Save registers.
+	PUSH	HL
+	EXX
+	PUSH	HL
+	PUSH	BC
+	PUSH	DE
+	EXX
+	CALL	TYPDEC0		; Type number.
+	EXX
+	POP	DE		; Restore registers.
+	POP	BC
+	POP	HL
+	EXX
+	POP	HL
+	POP	AF
+	RET
+;
+; Type the string pointed to by HL. The string is terminated by
+; a byte with high bit set. On exit HL points one byte beyond the
+; end of the string.
+;
+TYPSTR0:LD	A,(HL)		; Type string pointed to by HL.
+	AND	#7F
+	CP	#7F
+	CALL	NZ,TYPCH0	; Don't type DEL character (end of line).
+	BIT	7,(HL)
+	INC	HL
+	JR	Z,TYPSTR0	; Exit if bit 7 set.
+	RET
+;
+; String printing routine that conserves all registers except HL.
+; HL is left pointing one byte beyond the end of the string.
+;
+TYPSTR:	PUSH	AF		; Save registers.
+	EXX
+	PUSH	HL
+	PUSH	BC
+	PUSH	DE
+	EXX
+	CALL	TYPSTR0		; Type string.
+	EXX
+	POP	DE		; Restore registers.
+	POP	BC
+	POP	HL
+	EXX
+	POP	AF
+	RET
+;
+; Type the text string following the subroutine call. All registers
+; are preserved.
+;
+NOTE:	EX	(SP),HL		; Get string location.
+	CALL	TYPSTR		; Print string.
+	EX	(SP),HL		; Set new return address.
+	RET
+;
+; Type the control string pointed to by HL. The string is terminated by
+; a byte with high bit set. On exit HL points one byte beyond the end of
+; the string.
+;
+TYPATR0:LD	A,(HL)		; Type string pointed to by HL.
+	AND	#7F
+	CP	#7F
+	CALL	NZ,TYPCH1	; Don't type DEL character (end of line).
+	BIT	7,(HL)
+	INC	HL
+	JR	Z,TYPATR0	; Exit if bit 7 set.
+	RET
+;
+; Control string printing routine that conserves all registers except HL.
+; HL is left pointing one byte beyond the end of the string.
+;
+TYPATR:	PUSH	AF		; Save registers.
+	EXX
+	PUSH	HL
+	PUSH	BC
+	PUSH	DE
+	EXX
+	CALL	TYPATR0		; Type string.
+	EXX
+	POP	DE		; Restore registers.
+	POP	BC
+	POP	HL
+	EXX
+	POP	AF
+	RET
+;
+; Type the control string following the subroutine call. All registers
+; are preserved.
+;
+DISPLAY:EX	(SP),HL		; Get string location.
+	CALL	TYPATR		; Print string.
+	EX	(SP),HL		; Set new return address.
+	RET
+;
+; Type the string following the subroutine call, and then exit the program.
+;
+FATAL:	POP	HL		; Get string location.
+	CALL	TYPSTR0		; Type string.
+	CALL	TYPEOL0		; End line.
+	JP	WBOOT		; Terminate program.
+;
+; Get a single character from the keyboard with echo. Routine waits for
+; a key press, and returns the value in A.
+;
+KEYCH:	PUSH	HL		; Save registers.
+	PUSH	BC
+	PUSH	DE
+	LD	C,FINPUT	; Get key press.
+	CALL	BDOS
+	POP	DE		; Restore registers.
+	POP	BC
+	POP	HL
+	RET
+;
+; Sample keyboard without echo. If a key is pressed, then its value
+; is returned in A, otherwise A is zero.
+;
+KEYIN:	PUSH	HL		; Save registers.
+	PUSH	BC
+	PUSH	DE
+	LD	C,FCONIO	; Sample keyboard.
+	LD	E,#FF
+	CALL	BDOS
+	POP	DE		; Restore registers.
+	POP	BC
+	POP	HL
+	RET
+;
+; Read a string from the keyboard into buffer pointed to by DE.
+; First element of (DE) contains the length of the buffer. Routine
+; returns with the actual lenght input in (DE+1). The input string
+; is terminated with a CR which is not included in the count.
+;
+KEYSTR:	PUSH	AF		; Save registers.
+	PUSH	HL
+	PUSH	BC
+	PUSH	DE
+	LD	C,FISTR		; Read string.
+	CALL	BDOS
+	POP	DE		; Restore buffer pointer.
+	INC	DE		; Get number of characters typed.
+	LD	A,(DE)
+	LD	L,A
+	DEC	DE		; Get length of buffer.
+	LD	A,(DE)
+	CP	L		; Test for buffer full.
+	JR	Z,KEYSTR1
+	LD	H,0		; Find end of input string.
+	ADD	HL,DE
+	INC	HL
+	INC	HL
+	LD	(HL),CR		; Append Carriage Return.
+KEYSTR1:POP	BC		; Restore registers.
+	POP	HL
+	POP	AF
+	RET

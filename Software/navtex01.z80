@@ -1,0 +1,690 @@
+;	NAVTEX01.Z80 -	NAVTEX Decoding Computer
+;	========================================
+;
+;	Part 1 -	Time keeping and decoding.
+;
+; Coding history:
+;
+;	WJB	31/12/93	First draft.
+;	WJB	 5/ 2/94	Converted from development code NAVCOMP1 & 2.
+;	WJB	10/ 9/94	Defined variables.
+;	WJB	11/ 9/94	Added keyboard decode/debounce routines.
+;	WJB	17/ 9/94	Added task initialisation.
+;	WJB	24/ 9/94	Bug fixes.
+;	WJB	 1/10/94	Fix on initialising character buffer pointers.
+;	WJB	 9/10/94	Suppress error * except within messages.
+;	WJB	15/10/94	Correct stupidity in clock timing factors.
+;	WJB	22/10/94	Added panic recovery.
+;	WJB	27/11/94	Count delays for printer routine.
+;	WJB	25/ 6/97	Improved error recovery in event of loss
+;				of syncronisation.
+;
+;------------------------------------------------------------------------------
+;
+; Clock adjustment factors.
+;
+TKSEC:	EQU	800		; Length of a second.
+TKMIN:	EQU	800-21		; Length of first second in a minute.
+TKHR:	EQU	800-29		; Length of first second in an hour.
+TKDAY:	EQU	800-15		; Length of first second in a day.
+;
+; Syncronisation levels.
+;
+SYLK:	EQU	#10		; Signal lock detected.
+SYED:	EQU	#20		; Data edge detected.
+SYPH:	EQU	#30		; Phasing signals acquired.
+SMSK:	EQU	#30		; Mask for low level sync.
+;
+SYMS:	EQU	#40		; Receiving message mask.
+BTMS:	EQU	6		; Receiving message bit.
+;
+; Error thresholds.
+;
+MAXERR:	EQU	100		; Maximum number of errors before abort.
+MAXUNL:	EQU	51		; Maximum loss of lock when looking for phase.
+MAXPAR:	EQU	50		; Maximum number of parity errors before re-phase.
+;
+; Misc definitions.
+;
+NCHBUF:	EQU	32		; Size of character buffer.
+DBCNT:	EQU	80		; Debounce delay (1/10th sec)
+PHHI:	EQU	#FC		; High byte of phasing signal.
+PHLO:	EQU	#33		; Low byte of phasing signal.
+;
+; RAM Data Space:
+;
+	ORG	RAM1
+;
+CHTIM:	BYTE	1		; Bit flags for part of time changed.
+TICKS:	WORD	1		; Count of 800ths of a second.
+SEC:	BYTE	1		; Seconds part of time.
+MIN:	BYTE	1		; Minutes part of time.
+HOUR:	BYTE	1		; Hours part of time.
+DAY:	BYTE	1		; Day of month.
+MON:	BYTE	1		; Month of year.
+YEAR:	BYTE	1		; Year of centuary.
+DWK:	BYTE	1		; Day of week.
+;
+DECHL:	WORD	1		; Copy of HL for NAVTEX decode routine.
+DECBC:	WORD	1		; Copy of BC for NAVTEX decode routine.
+DECDE:	WORD	1		; Copy of DE for NAVTEX decode routine.
+;
+UNLCNT:	WORD	1		; Count of time unlocked.
+PERR:	BYTE	1		; Count of parity errors.
+;
+DONE:	BYTE	1		; Character decoded flag.
+PHASE:	WORD	1		; Phase count.
+PPTR:	WORD	1		; Past character pointer.
+PAST:	BYTE	3		; Past characters buffer.
+ICH:	BYTE	1		; Detected 7 bit code.
+CASE:	WORD	1		; Ptr. to translation table for current shift.
+TOKFLG:	BYTE	1		; Flag for detecting tokens.
+NERR:	BYTE	1		; Character error count.
+;
+DEBOUN:	BYTE	1		; Debounce count.
+KEYSTA:	BYTE	1		; Current keyboard status.
+KEYPRS:	BYTE	1		; Waiting key press.
+;
+CHBIN:	WORD	1		; Insertion pointer for decoded characters.
+CHBOT:	WORD	1		; Extraction pointer for decoded characters.
+CHBBOT:	BYTE	NCHBUF		; Circular buffer for decoded characters.
+CHBTOP:
+;
+RAM2:
+;
+;------------------------------------------------------------------------------
+;
+	LOAD	ROM1
+	ORG	ROM1
+;
+; Initial values for system variables.
+;
+SYSIN1:	DEFB	#3F		; All time changed.
+	DEFW	TKSEC		; Initialise tick count.
+	DEFB	0, 0, 0, 1, 1, #97	; Initialise date to 1 Jan 97.
+	DEFB	3		; Day of week is Wednesday.
+SYSI1A:	DEFW	0, 0, 0		; Decode registers.
+	DEFW	0		; Unlocked count.
+	DEFB	0		; Parity error count.
+	DEFB	0		; Code done flag.
+	DEFW	#0300, PAST	; Character count, phase flag, past pointer.
+	DEFB	0, 0, 0		; Past character buffer.
+	DEFB	0		; Decoded character.
+	DEFW	LTR		; Initial character case.
+	DEFB	0, 0		; Token decode flag and error count.
+	DEFB	255, 0, 0	; Delay first response to keyboard.
+	DEFW	CHBBOT, CHBBOT	; Initialise character buffer pointers.
+SYSEN1:
+;
+; Panic recovery.
+;
+PANIC1:	LD	HL,SYSI1A
+	LD	BC,SYSEN1-SYSI1A
+	LD	DE,DECHL
+	JR	PNC1A
+;
+; Decode task initialisation.
+;
+TASK1:	LD	HL,SYSIN1	; Initialise system variables.
+	LD	BC,SYSEN1-SYSIN1
+	LD	DE,RAM1
+PNC1A:	LDIR
+	RST	WAIT		; Initialise other tasks.
+	LD	HL,#101*MTIM	; Start interrupts.
+	RST	CCTL
+;
+NEXTI:	XOR	A		; Reset interupt occured flag.
+	LD	(URGE),A
+IWAIT:	LD	DE,(BUFOT)	; Compare buffer pointers.
+	LD	HL,(BUFIN)
+	AND	A
+	SBC	HL,DE
+	JR	NZ,GOTINT
+	RST	WAIT		; Wait for interupt.
+	JR	IWAIT
+;
+GOTINT:	CALL	CLOCK		; Count time.
+	LD	A,(CHTIM)	; Record time bits changed.
+	OR	C
+	LD	(CHTIM),A
+	CALL	DECODE		; Decode NAVTEX data.
+	CALL	KEYBD		; Debounce key press.
+	LD	HL,(PWAIT)	; Decrement printer wait count.
+	LD	A,H
+	OR	L
+	JR	Z,GOTI01
+	DEC	HL
+	LD	(PWAIT),HL
+GOTI01:	LD	HL,(BUFOT)	; Increment buffer pointer.
+	INC	HL
+	LD	(BUFOT),HL
+	LD	DE,BUFTOP	; Test for end of buffer
+	AND	A
+	SBC	HL,DE
+	JR	C,NEXTI
+	LD	HL,BUFBOT
+	LD	(BUFOT),HL
+	JR	NEXTI
+;
+; Updates time and date. Returns with Carry flag set if seconds changed.
+; C register indicates how much has changed:
+;	 1 - Seconds.
+;	 2 - Minutes.
+;	 4 - Hours.
+;	 8 - Days.
+;	16 - Months.
+;	32 - Years.
+;
+CLOCK:	LD	C,0		; Clear changed flag.
+	LD	HL,(TICKS)	; Fractions of a second.
+	DEC	HL
+	LD	(TICKS),HL
+	LD	A,H		; Test for a new second.
+	OR	L
+	RET	NZ
+	LD	C,1		; Set changed counter.
+	LD	HL,TKSEC	; Reset tick counter.
+	LD	(TICKS),HL
+	LD	A,(SEC)		; Count seconds.
+	INC	A
+	DAA
+	LD	(SEC),A
+	CP	#60		; Test for a minute.
+	RET	C
+	RL	C
+	XOR	A		; Reset seconds.
+	LD	(SEC),A
+	LD	HL,TKMIN	; And ticks.
+	LD	(TICKS),HL
+	LD	A,(MIN)		; Count minutes.
+	INC	A
+	DAA
+	LD	(MIN),A
+	CP	#60		; Test for an hour.
+	RET	C
+	RL	C
+	XOR	A		; Reset minutes.
+	LD	(MIN),A
+	LD	HL,TKHR		; And ticks.
+	LD	(TICKS),HL
+	LD	A,(HOUR)	; Count hours.
+	INC	A
+	DAA
+	LD	(HOUR),A
+	CP	#24		; Test for new day.
+	RET	C
+	RL	C
+	XOR	A		; Reset hours.
+	LD	(HOUR),A
+	LD	HL,TKDAY	; And ticks.
+	LD	(TICKS),HL
+	LD	A,(DWK)		; Increment day of week.
+	INC	A
+	CP	7
+	JR	C,CLK1
+	XOR	A
+CLK1:	LD	(DWK),A
+	LD	HL,NTLP-1
+	LD	A,(YEAR)	; Test for leap year.
+	AND	#13
+	CP	#10
+	JR	C,CLK2
+	XOR	#12
+CLK2:	AND	#03
+	JR	NZ,NOTL
+	LD	HL,LEAP-1
+NOTL:	LD	DE,(MON)	; Get length of month.
+	LD	D,0
+	ADD	HL,DE
+	LD	E,(HL)
+	INC	E
+	LD	A,(DAY)		; Increment day of month.
+	INC	A
+	DAA
+	LD	(DAY),A
+	CP	E		; Test for end of month.
+	RET	C
+	RL	C
+	LD	A,1		; Reset day of month.
+	LD	(DAY),A
+	LD	A,(MON)		; Increment month.
+	INC	A
+	DAA
+	LD	(MON),A
+	CP	#12		; Test for end of year.
+	RET	C
+	RL	C
+	XOR	A		; Reset month.
+	LD	(MON),A
+	LD	A,(YEAR)	; Increment year.
+	INC	A
+	DAA
+	LD	(YEAR),A
+	SCF			; Set carry.
+	RET
+;
+; Length of months in year (in BCD). Offset is month number in BCD.
+;
+NTLP:	DEFB	#31, #28, #31, #30, #31, #30, #31, #31, #30
+	DEFB	0, 0, 0, 0, 0, 0, #31, #30, #31
+LEAP:	DEFB	#31, #29, #31, #30, #31, #30, #31, #31, #30
+	DEFB	0, 0, 0, 0, 0, 0, #31, #30, #31
+;
+; Decode data.
+;
+DECODE:	XOR	A		; Clear character ready flag.
+	LD	(DONE),A
+	LD	HL,(BUFOT)	; Get status byte.
+	LD	A,(HL)
+	LD	HL,(DECHL)	; Load decode registers.
+	LD	BC,(DECBC)
+	LD	DE,(DECDE)
+	CALL	DCODE1
+	LD	(DECHL),HL	; Save decode registers.
+	LD	(DECBC),BC
+	LD	(DECDE),DE
+	LD	A,(DONE)	; Test for character ready.
+	AND	A
+	RET	Z
+	JP	M,ERR00		; Abort message.
+	JP	DCODE2		; Decode received character.
+;
+DCODE1:	AND	MDAT ! MLCK	; Mask data and lock bits.
+	OR	E		; Combine with sync level.
+	LD	E,A		; And save it.
+	CP	SYLK
+	JR	NC,SY1
+	AND	MLCK
+	RET	Z
+	LD	A,E		; Get data bit.
+	LD	DE,SYLK		; Set level 1 sync.
+	AND	MDAT		; And test it.
+	RET	Z
+	DEC	D		; Copy into all bits of D.
+	RET
+;
+SY1:	CP	SYPH		; Test for phase lock.
+	JR	NC,SY1A
+	AND	MLCK		; Check data lock.
+	JR	NZ,LK
+	LD	DE,0		; Clear all sync.
+	RET
+;
+SY1A:	PUSH	HL		; Save received data.
+	LD	HL,(UNLCNT)	; Get unlocked count.
+	BIT	BLCK,A		; Test for loss of lock.
+	JR	NZ,SY1B
+	INC	HL		; Add two to count.
+	INC	HL
+	LD	A,H		; Test for maximum exceeded.
+	CP	MAXUNL
+	JR	C,SY1C
+	POP	HL		; Clean up stack.
+	LD	A,E		; Save previous sync.
+	LD	DE,0		; Clear all sync.
+	AND	SYMS		; Test for message lock.
+	RET	Z
+	LD	A,-1		; Flag abort.
+	LD	(DONE),A
+	RET
+;
+SY1B:	LD	A,H		; Test for non-zero count.
+	OR	L
+	JR	Z,SY1D
+	DEC	HL		; Decrement count.
+SY1C:	LD	(UNLCNT),HL	; Save revised count.
+SY1D:	POP	HL		; Restore data.
+;
+LK:	LD	A,E		; Restore data.
+	AND	MDAT		; And test it.
+	SCF			; Set carry flag.
+	JR	NZ,IS1
+	CCF			; Data zero, clear carry flag.
+IS1:	RL	D
+	LD	A,E		; Clear data from E.
+	AND	#F0
+	LD	E,A
+	CP	SYED		; Test sync level.
+	JR	NC,SY2
+	LD	A,D		; Test for edge.
+	AND	#3F
+	CP	#07
+	JR	Z,FEDG
+	CP	#38
+	RET	NZ
+FEDG:	LD	E,SYED		; Set sync level 2.
+	LD	B,4
+	JR	LVL
+;
+SY2:	LD	A,D		; Test for edge.
+	AND	#3F
+	CP	#07
+	JR	Z,EDGE
+	CP	#38
+	JR	NZ,LVL
+EDGE:	LD	A,B		; Syncronise clock.
+	CP	7
+	JR	NC,LVL
+	CP	4
+	JR	Z,LVL
+	JR	C,CS1
+	DEC	B
+	JR	LVL
+CS1:	CP	2
+	JR	C,LVL
+	INC	B
+LVL:	LD	A,B		; Average level over flat.
+	CP	5
+	JR	NC,CLK
+	BIT	0,D
+	JR	Z,CLK
+	INC	C
+CLK:	DEC	B		; Count parts of a pulse.
+	RET	NZ
+	LD	A,C		; Get level count.
+	LD	BC,#0800	; Reset counters.
+	CP	2		; Determine average level.
+	CCF
+	RL	L		; Rotate bit into HL.
+	RL	H
+	LD	A,E		; Check sync level.
+	AND	SMSK
+	CP	SYPH
+	JR	NC,SY3
+	LD	A,H		; Test for phasing pattern.
+	CP	PHHI
+	RET	NZ
+	LD	A,L
+	CP	PHLO
+	RET	NZ
+	LD	A,E		; Set sync level 3.
+	OR	SYPH
+	LD	E,A
+;
+SY3:	LD	A,H		; Test for complete character.
+	AND	A
+	RET	Z
+	LD	A,L
+	AND	#7F
+	LD	(ICH),A
+	LD	A,1
+	LD	(DONE),A	; Set done flag.
+NRDY:	LD	HL,#0002	; Initialise marker flag.
+	RET
+;
+DCODE2:	LD	BC,(PHASE)	; Restore phase count.
+	LD	IX,(PPTR)	; And past pointer.
+	LD	A,(ICH)		; Obtain code number.
+	LD	H,0
+	LD	L,A
+	LD	DE,TOR
+	ADD	HL,DE
+	LD	A,(HL)
+	PUSH	AF		; Save character.
+	CP	-1		; Test for parity error.
+	LD	A,(PERR)	; Get parity error count.
+	JR	Z,PE1		; Jump if parity error.
+	AND	A		; Test for zero count.
+	JR	Z,PE2
+	DEC	A		; Decrement count.
+	LD	(PERR),A
+	JR	PE2
+PE1:	INC	A		; Increment count by 2.
+	INC	A
+	LD	(PERR),A
+	CP	MAXPAR		; Test for maximum count exceeded.
+	JR	C,PE2
+	XOR	A		; Reset error count.
+	LD	(PERR),A
+	LD	A,(DECDE)	; Reset sync to search for phasing.
+	AND	~SMSK
+	OR	SYED
+	LD	(DECDE),A
+PE2:	POP	AF		; Restore character.
+	CP	33		; Set character phasing.
+	JP	M,D2
+	JR	Z,D1
+	LD	C,0		; Phasing signal 2.
+	JR	D2
+D1:	LD	C,1		; Phasing signal 1.
+D2:	PUSH	AF
+	LD	A,C		; Toggle character index.
+	XOR	1
+	LD	C,A
+	JR	Z,D3		; Jump if second copy.
+	POP	AF
+	LD	(IX+0),A	; Store in past buffer.
+	INC	IX		; Increment circular buffer.
+	DEC	B
+	JR	NZ,D2A
+	LD	IX,PAST
+	LD	B,3
+D2A:	LD	(PHASE),BC	; Save phase count.
+	LD	(PPTR),IX	; And past pointer.
+	RET
+D3:	LD	(PHASE),BC	; Save phase count.
+	POP	AF		; Second copy.
+	CP	33		; Convert phasing signals.
+	JR	NZ,D3A
+	INC	A
+D3A:	CP	-1		; Test for error.
+	JR	Z,D5
+	LD	L,A		; Save second copy.
+	LD	A,(IX+0)	; Test first copy.
+	CP	-1
+	JR	Z,D4
+	CP	L		; Compare two.
+	JP	NZ,ERR
+D4:	LD	A,L		; Second valid.
+	JR	D6
+D5:	LD	A,(IX+0)	; First valid.
+	CP	-1		; Invalid character.
+	JP	Z,ERR
+D6:	CP	28		; Letters shift.
+	JR	NZ,D7
+	LD	DE,LTR
+	LD	(CASE),DE
+	RET
+D7:	CP	29		; Figures shift.
+	JR	NZ,D8
+	LD	DE,FIG
+	LD	(CASE),DE
+	RET
+D8:	CP	31		; Ignore phasing signals.
+	RET	NC
+	LD	C,A		; Save code.
+	LD	A,(NERR)	; Test for outstanding errors.
+	AND	A
+	JR	Z,D9
+	OR	#80		; Set error flag bit.
+	CALL	CHBP03		; And output error count.
+	XOR	A		; Reset error count.
+	LD	(NERR),A
+D9:	LD	B,0		; Convert character to ASCII.
+	LD	HL,(CASE)
+	ADD	HL,BC
+	LD	A,(HL)
+	CALL	DSPMSG		; Display on screen.
+CHBPUT:	LD	C,A		; Save character.
+	LD	A,(TOKFLG)	; Token detection flag.
+	AND	A		; Start of message token.
+	JR	NZ,CHBP04
+CHBP01:	LD	A,C		; Restore character.
+	CP	"Z"		; Start of ZCZC ?
+	JR	NZ,CHBP02
+	LD	A,1		; Set start of token.
+	LD	(TOKFLG),A
+	RET
+CHBP02:	CP	"N"		; Start of NNNN ?
+	JR	NZ,CHBP03
+	LD	A,5		; Set start of token.
+	LD	(TOKFLG),A
+	RET
+CHBP03:	LD	HL,(CHBIN)	; Character transfer buffer pointer.
+	LD	(HL),A		; Add character to buffer.
+	INC	HL		; Increment pointer.
+	LD	(CHBIN),HL
+	LD	DE,CHBTOP	; Test for wrap around.
+	AND	A
+	SBC	HL,DE
+	RET	C
+	LD	HL,CHBBOT	; Reset pointer to bottom.
+	LD	(CHBIN),HL
+	RET
+CHBP04:	LD	HL,TOKENS	; Position in token strings.
+	LD	D,0
+	LD	E,A
+	ADD	HL,DE
+	LD	A,(HL)		; Next character in token.
+	CP	C
+	JR	Z,CHBP06	; Jump if valid.
+	LD	A,E		; Mask off length of partial token.
+	AND	#03
+	LD	E,A		; Reset pointer to start of token string.
+	SBC	HL,DE
+	LD	B,A
+CHBP05:	LD	A,(HL)		; Output characters of partial token.
+	INC	HL
+	PUSH	HL
+	CALL	CHBP03
+	POP	HL
+	DJNZ	CHBP05
+	XOR	A		; Reset tokens flag.
+	LD	(TOKFLG),A
+	JR	CHBP01		; Restart character processing.
+CHBP06:	LD	A,E		; Increment number of characters matched.
+	INC	A
+	LD	(TOKFLG),A
+	CP	4		; Complete start of message token ?
+	JR	Z,CHBP07
+	CP	8		; Complete end of message token ?
+	RET	NZ
+	LD	A,ETX		; Output end of text token.
+	CALL	CHBP03
+	LD	A,(DECDE)	; Reset sync level to 3.
+	AND	SMSK
+	OR	SYPH
+	LD	(DECDE),A
+	XOR	A		; Reset token flag.
+	LD	(TOKFLG),A
+	RET
+CHBP07:	LD	A,(DECDE)	; Test for already in message.
+	CP	SYMS
+	JR	C,CHBP08
+	LD	A,ETX		; Terminate current message.
+	CALL	CHBP03
+CHBP08:	LD	A,STX		; Start of message code.
+	CALL	CHBP03
+	LD	A,(DECDE)	; Set sync level to 4 (inside message).
+	OR	SYMS
+	LD	(DECDE),A
+	XOR	A		; Reset token flag.
+	LD	(TOKFLG),A
+	RET
+ERR:	LD	A,(DECDE)	; Test for within message.
+	CP	SYMS
+	JR	C,ERR01
+	LD	A,"*"		; Display * on screen.
+	CALL	DSPMSG
+	LD	A,(NERR)	; Increment error count.
+	INC	A
+	LD	(NERR),A
+	CP	MAXERR		; Test for abort.
+	RET	C
+ERR00:	LD	A,CAN		; Write abort code.
+	CALL	CHBP03
+	XOR	A		; Reset error count.
+	LD	(NERR),A
+	LD	D,A		; And reset sync.
+	LD	E,A
+	LD	(DECDE),DE
+	RET
+ERR01:	LD	A,SYED		; Look for new sync.
+	LD	(DECDE),A
+	RET
+;
+; Start and end of message tokens.
+;
+TOKENS:	DEFS	"ZCZC", "NNNN"
+;
+; Translation tables
+; ------------------
+;
+TOR:	DEFB	-1, -1, -1, -1, -1, -1, -1, -1	;   0
+	DEFB	-1, -1, -1, -1, -1, -1, -1, 26	;   8
+	DEFB	-1, -1, -1, -1, -1, -1, -1, 19	;  16
+	DEFB	-1, -1, -1, 27, -1, 30, 21, -1	;  24
+	DEFB	-1, -1, -1, -1, -1, -1, -1,  1	;  32
+	DEFB	-1, -1, -1, 31, -1, 28, 23, -1	;  40
+	DEFB	-1, -1, -1, 34, -1,  4, 29, -1	;  48
+	DEFB	-1, 20, 16, -1, 10, -1, -1, -1	;  56
+	DEFB	-1, -1, -1, -1, -1, -1, -1, 14	;  64
+	DEFB	-1, -1, -1,  7, -1, 13, 12, -1	;  72
+	DEFB	-1, -1, -1, 11, -1, 17,  6, -1	;  80
+	DEFB	-1,  8, 15, -1,  2, -1, -1, -1	;  88
+	DEFB	-1, -1, -1, 25, -1,  3, 32, -1	;  96
+	DEFB	-1, 18, 24, -1,  5, -1, -1, -1	; 104
+	DEFB	-1,  0, 22, -1,  9, -1, -1, -1	; 112
+	DEFB	33, -1, -1, -1, -1, -1, -1, -1	; 120
+;
+LTR:	DEFB	"A", "B", "C", "D", "E", "F", "G"
+	DEFB	"H", "I", "J", "K", "L", "M", "N"
+	DEFB	"O", "P", "Q", "R", "S", "T", "U"
+	DEFB	"V", "W", "X", "Y", "Z", #0D, #0A
+	DEFB	"?", "?", " ", "?", "?", "?", "?"
+;
+FIG:	DEFB	"-", "?", ":", "#", "3", "?", "?"
+	DEFB	"?", "8", "!", "(", ")", ".", ","
+	DEFB	"9", "0", "1", "4", "'", "5", "7"
+	DEFB	"=", "2", "/", "6", "+", #0D, #0A
+	DEFB	"?", "?", " ", "?", "?", "?", "?"
+;
+; Debounce and decode keyboard.
+;
+KEYBD:	LD	A,(DEBOUN)	; Test debounce count.
+	AND	A
+	JR	Z,KEYB01
+	DEC	A		; Decrement debounce count.
+	LD	(DEBOUN),A
+	RET
+KEYB01:	LD	A,(KEYSTA)	; Get key status.
+	LD	C,A
+	LD	HL,(BUFOT)	; Get input status.
+	LD	A,(HL)
+	AND	MKYS		; Mask off keyboard bits.
+	XOR	MKYS		; And invert them.
+	CP	C		; Test for change.
+	RET	Z
+	LD	(KEYSTA),A	; Store new key pattern.
+	LD	(KEYPRS),A	; And record key press.
+	LD	A,DBCNT		; Set debounce count.
+	LD	(DEBOUN),A
+	RET
+;
+; Wait for a key to be pressed. Preserves all registers except A which
+; returns the key code.
+;
+GETKEY:	PUSH	HL		; Save registers.
+	PUSH	BC
+	PUSH	DE
+	PUSH	IX
+	PUSH	IY
+GETK01:	RST	WAIT		; Wait.
+	LD	A,(KEYPRS)	; Test for key pressed.
+	AND	A
+	JR	Z,GETK01
+	LD	C,A		; Save key.
+	XOR	A		; Reset key pressed flag.
+	LD	(KEYPRS),A
+	LD	A,C		; Restore key.
+	POP	IY		; Restore registers.
+	POP	IX
+	POP	DE
+	POP	BC
+	POP	HL
+	RET
+;
+;-----------------------------------------------------------------------------
+;
+ROM2:
+	CHAIN	NAVTEX02.Z80
