@@ -38,7 +38,7 @@ During development, the output from the audio filter was recorded to tape so
 that it could subsequently be played back through the FSK decoder without having
 to wait for a NAVTEX transmission.
 
-![Lid off showing Z80 board](Images_cased.jpg)
+![Lid off showing Z80 board](Images/navtex_cased.jpg)
 
 ## Software
 
