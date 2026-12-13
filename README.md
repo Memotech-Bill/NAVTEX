@@ -30,13 +30,29 @@ The components of the receiver are:
 
 The curcuit diagrams are hand drawn. At that time I did not use KiCad.
 
-The circuits were assembled on home etched PCBs. Layouts were produced on my
-MTX 512 running CP/M using software of my own design (essentially a monochrome
-paint program).
+The circuits were assembled on home etched PCBs. The CPU board, IO board and
+Oscillator boards were made using photo-resist PCBs, double sided for the first
+two, single sided for the Oscillator board. The photo-masks were produced using
+transfers applied to translucent film. Scans of the masks are included in the
+Hardware folder. The remaining boards are all single sided and were probably
+produced using etch resist transfers direct to the copper. No masks for these
+exist.
 
-During development, the output from the audio filter was recorded to tape so
-that it could subsequently be played back through the FSK decoder without having
-to wait for a NAVTEX transmission.
+In use, the yacht's back-stay is used as the antenna. The RF pre-amp and line
+driver are located in a small diecast aluminium box close to the backstay.
+This is then connected to the main unit by a length of coax cable, with the
+core carrying both power and signal.
+
+The RF main-amp, mixer and audio-amp are on a single board. The audio filter
+and FSK decoder are on a second board. These two boards are located in a second
+diecast aluminium box within the main case. the two boards are mounted on either
+side of an aluminiun separater plate. The RF signal input is a coax socket on
+the side of the diecast box, with a 25-pin D-connector providing the other signals
+in and out.
+
+The Z80 CPU, IO and oscilator boards are stacked one above the other, with a
+34-way ribbon cable with ODC connectors down one side providing the interconnection.
+This stack can be seen in the image below.
 
 ![Lid off showing Z80 board](Images/navtex_cased.jpg)
 
@@ -59,6 +75,10 @@ There are three source files for this version:
 * navtex.z80 - The NAVTEX decoder
 * screen.z80 - MTX screen output routines
 * bdos.z80 - CP/M defines
+
+During development, the output from the audio filter was recorded to tape so
+that it could subsequently be played back through the FSK decoder without having
+to wait for a NAVTEX transmission.
 
 ### Production version
 
