@@ -51,7 +51,7 @@ the side of the diecast box, with a 25-pin D-connector providing the other signa
 in and out.
 
 The Z80 CPU, IO and oscilator boards are stacked one above the other, with a
-34-way ribbon cable with ODC connectors down one side providing the interconnection.
+34-way ribbon cable with IDC connectors down one side providing the interconnection.
 This stack can be seen in the image below.
 
 ![Lid off showing Z80 board](Images/navtex_cased.jpg)
